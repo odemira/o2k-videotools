@@ -13,6 +13,34 @@ the footage, not API stability:
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-08-30
+
+### Added
+
+- **YouTube screen in the app.** Paste a URL, see chapters with their ranges, pick whole video /
+  chapters / split-chapters / a time range / the last N minutes, preflight, then download with
+  the same WebSocket progress and cancel the render screen uses. Reachable as tab `4`.
+
+### Fixed
+
+- **`plan_download()` created its destination before `preflight()` could refuse it**, so the
+  `forbidden_dest` guard could never actually prevent a directory appearing inside the GoPro
+  library. Destination validation now happens before anything is created, via a shared
+  `validate_dest()` used by both.
+- **Cancelling a job could leave it spinning forever.** The cancel route overwrote the terminal
+  state with `cancelling` after the blocking cancel call returned, and a job can finish *during*
+  that call. Affected renders too.
+- **Cancel was a silent no-op for any job not stored in `JobRecord.job`.**
+- **Corrected the cookie diagnosis.** It is not "Edge is running": verified with Edge fully
+  closed, background `msedgewebview2.exe` processes hold the cookie database open and other
+  Windows apps keep them alive. Closing Edge does not help; use an exported `cookies.txt`.
+
+### Known
+
+- YouTube is currently refusing **anonymous** requests from this machine with a bot check, even
+  for public videos, having served one successfully earlier the same day. Preflight cannot
+  predict it. See invariant 28.
+
 ## [0.2.0] - 2026-08-30
 
 ### Added
@@ -97,7 +125,8 @@ Both found by the test suite before any real render, and both would have been si
 - CI runs the portable subset only (73 tests). The media and WSL-bridge tests are
   meaningful solely on the target machine.
 
-[Unreleased]: https://github.com/odemira/o2k-videotools/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/odemira/o2k-videotools/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/odemira/o2k-videotools/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/odemira/o2k-videotools/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/odemira/o2k-videotools/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/odemira/o2k-videotools/releases/tag/v0.1.0

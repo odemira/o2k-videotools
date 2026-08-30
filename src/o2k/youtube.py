@@ -119,7 +119,8 @@ Authentication
 
     ERROR: Could not copy Chrome cookie database.  (exit status 1)
 
-Edge holds an exclusive lock on ``User Data/Default/Network/Cookies``; it is unreadable
+Background ``msedgewebview2.exe`` processes hold ``User Data/Default/Network/Cookies``
+open -- they persist with the Edge browser closed, so it is effectively always unreadable
 even from the WSL side (``Permission denied``), so a copy-the-profile workaround does not
 help either.  Eight ``msedge.exe`` processes were live during the measurement -- and this
 app *itself* launches Edge (``msedge.exe --app=...``), so "Edge is running" is the normal
@@ -287,6 +288,25 @@ _PART_SUFFIX_UNITS = 24
 #: Work directory under the destination.  ``.part`` files live here so a cancelled or
 #: crashed run can resume, and so the publish step is a same-volume ``os.replace``.
 WORK_DIRNAME = ".o2k-yt"
+
+#: CLAUDE.md rule 5: nothing writes under the GoPro library.  A YouTube download landing
+#: there would also be picked up by the next library scan.
+FORBIDDEN_DEST_PREFIX = "/mnt/d/VideoMaking/GoPro"
+
+
+def validate_dest(dest: WinPath) -> None:
+    """Refuse a destination inside the GoPro library.
+
+    Called by :func:`plan_download` *before* it creates anything, and again from
+    :func:`preflight`.  The duplication is deliberate: preflight runs after planning, so
+    on its own it could only report a directory that already existed.
+    """
+    if dest.linux.rstrip("/").startswith(FORBIDDEN_DEST_PREFIX):
+        raise PreflightError(
+            f"refusing to write into {dest.linux}: that tree holds irreplaceable GoPro "
+            "sources and merged outputs, and the next library scan would try to read the "
+            "download as footage."
+        )
 
 #: ``.<name>.o2k-<uuid>.partial.<ext>`` -- distinct from ``render.PARTIAL_RE``, which
 #: matches ``.partial.mp4`` only, so the two sweeps never touch each other's files.
@@ -1386,9 +1406,11 @@ def probe_cookies(
             usable=False,
             message=(
                 f"{src.describe()} is not usable right now: {detail}. "
-                "On this machine Edge holds an exclusive lock on its cookie database "
-                "while it is running -- close Edge, or export a cookies.txt and pass it "
-                "as CookieSource(cookie_file=...). Continuing anonymously."
+                "Measured cause on this machine: the Edge profile's cookie database is "
+                "held open by background msedgewebview2.exe processes, which other "
+                "Windows apps keep alive. It stays locked with the Edge browser fully "
+                "closed -- verified, so closing Edge does not help. Export a cookies.txt "
+                "and pass it as CookieSource(cookie_file=...). Continuing anonymously."
             ),
         )
     finally:
@@ -1589,6 +1611,11 @@ def plan_download(
         )
 
     dest = WinPath.of(opts.dest)
+    # Guard BEFORE creating anything.  `preflight()` also refuses this destination, but it
+    # runs after this function, and the `os.makedirs` below would already have put a
+    # directory inside the GoPro tree -- so the later check could never actually prevent
+    # it.  CLAUDE.md rule 5: nothing writes under the library, ever.
+    validate_dest(dest)
     work_dir = dest.joinpath(WORK_DIRNAME, meta.video_id)
     os.makedirs(work_dir.linux, exist_ok=True)
     info_json = _write_info_json(meta, work_dir)
@@ -1810,12 +1837,10 @@ def preflight(request: DownloadRequest, *, raise_on_block: bool = True) -> tuple
 
     # -- destination ---------------------------------------------------------------
     dest = request.dest
-    if dest.linux.rstrip("/").startswith("/mnt/d/VideoMaking/GoPro"):
-        block(
-            "forbidden_dest",
-            f"refusing to write into {dest.linux}: that tree holds irreplaceable GoPro "
-            "sources and merged outputs.",
-        )
+    try:
+        validate_dest(dest)
+    except PreflightError as exc:
+        block("forbidden_dest", str(exc))
     try:
         os.makedirs(dest.linux, exist_ok=True)
     except OSError as exc:
@@ -2198,10 +2223,11 @@ class DownloadJob:
         if cookie_trouble and not self._cancel.is_set() and code != 0:
             # The cookie failure happens at startup, before any bytes move, so a retry
             # costs ~2 s.  Measured: --cookies-from-browser edge exits 1 immediately
-            # whenever Edge is running, which is the normal state on this machine.
+            # because background msedgewebview2.exe processes hold the profile's cookie
+            # database open -- and they persist with the Edge browser closed.
             self._note(
                 "cookies were unusable for this download; retrying anonymously. "
-                "Unlisted or private videos will still fail -- close Edge or supply an "
+                "Unlisted or private videos will still fail -- supply an "
                 "exported cookies.txt."
             )
             argv = self._argv_for(unit, force_anonymous=True)

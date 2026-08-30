@@ -460,10 +460,15 @@ is ASCII-escaped). The on-disk filenames are fine — `｜` and emoji survive �
 - **yt-dlp finds the wrong ffmpeg.** Left alone it resolves `ffmpeg` off `PATH` and picks up
   chocolatey's **7.1.1**, not the scoop **9.0.1** every measurement here was taken against.
   Always pass `--ffmpeg-location`.
-- **`--cookies-from-browser edge` fails whenever Edge is running** (`Could not copy Chrome cookie
-  database`, exit 1, extraction aborts). The DB is locked even from the WSL side, so snapshotting
-  does not help — and this app launches Edge itself, so that is the *normal* state. Probe cookie
-  availability offline first, then fall back to anonymous.
+- **`--cookies-from-browser edge` effectively never works on this machine.** It fails with
+  `Could not copy Chrome cookie database`, exit 1, extraction aborts entirely. The first
+  diagnosis was "Edge is running" — that is **wrong**. Verified with the Edge browser fully
+  closed: eight background `msedgewebview2.exe` processes still hold
+  `User Data/Default/Network/Cookies` open, and other Windows apps keep those alive. A plain
+  `cp` of the file from WSL also fails with `Permission denied` despite mode `-rwxrwxrwx`
+  (9p reports a permissive mode; Windows holds the real lock). **Closing Edge does not help.**
+  Probe availability offline first, fall back to anonymous, and treat an exported
+  `cookies.txt` as the working authentication path rather than the fallback.
 - **`--trim-filenames` counts code points; Windows MAX_PATH counts UTF-16 units.** An emoji is
   1 code point but 2 units, so `--trim-filenames 40` produced a 43-unit stem. Derive the budget
   from the actual work directory and truncate with yt-dlp's field slicing so the `[<id>]` always
@@ -489,3 +494,26 @@ correct default** and forcing MP4 is the mistake.
 Note the warning is *not* "MP4 re-encodes": measured on ffmpeg 9.0.1, VP9+Opus remuxes to a
 `vp09`/`Opus` MP4 losslessly in 14.5 s. The real cost is that Premiere, QuickTime and Windows
 will not open the result.
+
+
+## 28. YouTube now demands authentication from this machine
+
+An anonymous request for a **public** video on the user's own channel is refused:
+
+```
+[youtube] s17lTL-4-nc: Downloading visionos player API JSON
+ERROR: Sign in to confirm you're not a bot.
+```
+
+This is not permanent-looking and not video-specific: an anonymous 15-second section download of
+the same video **succeeded** earlier the same day, and the refusal appeared later. So it is
+rate/reputation-based on the egress IP.
+
+Consequences:
+
+- Preflight only hard-blocks on missing cookies when `availability != public`, so a **clean
+  preflight can still fail at extraction**. The failure is loud and costs nothing (it happens
+  before any bytes move), but it cannot be predicted from metadata.
+- Combined with #25, the only reliable authentication route here is an exported `cookies.txt`.
+- yt-dlp's own stderr loses non-ASCII on the way back (`you\ufffdre not a bot`), a different
+  channel from #24 but the same class of loss.

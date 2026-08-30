@@ -51,6 +51,45 @@ const O2K = (() => {
     return i === 0 ? `${Math.round(n)} B` : `${n.toFixed(1)} ${u[i]}`;
   }
 
+  /* The job progress socket, shared by the render screen and the YouTube download
+     screen.  Both server-render their current state first, so this only has to keep the
+     page true -- and to keep saying something useful for the next thirty minutes.
+
+     It opens with a full snapshot (a page reloaded halfway through must redraw before
+     the next sample arrives), reconnects with backoff, and reports its own connection
+     state, because a job that is still running must never look dead. */
+  function jobSocket(jobId, opts) {
+    let sock = null, backoff = 500, finished = false;
+    const say = opts.onState || function () {};
+
+    function connect() {
+      if (finished) return;
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      sock = new WebSocket(`${proto}://${location.host}/ws/job/${encodeURIComponent(jobId)}`);
+      sock.onopen = () => { backoff = 500; say('live', 'green'); };
+      sock.onmessage = (ev) => {
+        let msg;
+        try { msg = JSON.parse(ev.data); } catch (e) { return; }
+        opts.onMessage(msg);
+        if (msg.type === 'done') { finished = true; say('finished', 'dim'); }
+      };
+      sock.onclose = () => {
+        if (finished) return;
+        say('reconnecting…', 'amber');
+        setTimeout(connect, backoff);
+        backoff = Math.min(8000, backoff * 2);
+      };
+      sock.onerror = () => { try { sock.close(); } catch (e) {} };
+    }
+
+    connect();
+    return {
+      isOpen: () => !!sock && sock.readyState === WebSocket.OPEN,
+      isFinished: () => finished,
+      close: () => { finished = true; try { sock.close(); } catch (e) {} },
+    };
+  }
+
   /** True when a keystroke belongs to a text field rather than to the app. */
   function typing(e) {
     const t = e.target;
@@ -68,8 +107,9 @@ const O2K = (() => {
     }
     if (e.key === '1') { location.href = '/'; e.preventDefault(); }
     else if (e.key === '2') { location.href = '/sessions'; e.preventDefault(); }
+    else if (e.key === '4') { location.href = '/youtube'; e.preventDefault(); }
     else if (e.key === '?') { document.getElementById('keybar').scrollIntoView(); e.preventDefault(); }
   });
 
-  return { toast, api, hms, hmsf, bytes, keys, typing };
+  return { toast, api, hms, hmsf, bytes, keys, typing, jobSocket };
 })();

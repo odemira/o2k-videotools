@@ -1,0 +1,211 @@
+{% extends "base.html" %}
+{% block screen %}ytvideo{% endblock %}
+{% block title %}o2k · youtube · {{ meta.title if meta else video_id }}{% endblock %}
+{% block cmd %}o2k-yt {{ video_id }}{% endblock %}
+
+{% block content %}
+{% if meta is none %}
+<section class="panel">
+  <h2 class="panel-title">{{ video_id }}</h2>
+  <div class="callout red">
+    <b>could not read this video's metadata</b>
+    <pre>{{ meta_error }}</pre>
+  </div>
+  <div class="row end"><a class="btn ghost" href="/youtube">← youtube</a></div>
+</section>
+{% else %}
+
+<section class="panel" id="yt-video"
+         data-video="{{ meta.video_id }}"
+         data-duration="{{ meta.duration }}"
+         data-dest="{{ yts.dest }}"
+         data-trim-keyframe="{{ trim_keyframe }}"
+         data-max-overshoot="{{ max_overshoot }}">
+  <h2 class="panel-title">video</h2>
+  <div class="yt-title">{{ meta.title }}</div>
+  <dl class="stats">
+    <div><dt>uploader</dt><dd>{{ meta.uploader }}</dd></div>
+    <div><dt>duration</dt><dd>{{ meta.duration|hms }}</dd></div>
+    <div><dt>id</dt><dd>{{ meta.video_id }}</dd></div>
+    <div><dt>availability</dt><dd class="{{ 'amber' if meta.availability not in ('public', 'unknown', '') else '' }}">{{ meta.availability or 'unknown' }}</dd></div>
+    <div><dt>uploaded</dt><dd class="dim">{{ meta.upload_date or '—' }}</dd></div>
+    <div><dt>chapters</dt><dd>{{ meta.chapters|length }}</dd></div>
+    <div><dt>formats</dt><dd class="dim">{{ meta.formats|length }}</dd></div>
+    <div><dt>metadata</dt><dd class="dim" title="cached by the engine; a warm read is instant">
+      {% if not meta.fetched_at %}cached{% elif meta.age < 60 %}fresh{% else %}{{ '%.1f'|format(meta.age / 3600) }} h old{% endif %}
+      {%- if meta.urls_probably_expired %} <span class="amber">· signed URLs likely expired</span>{% endif %}
+    </dd></div>
+  </dl>
+  <div class="row end">
+    <a class="btn ghost" href="/youtube">← youtube</a>
+    <a class="btn ghost" href="/youtube/{{ meta.video_id }}?refresh=1"><kbd>R</kbd> refresh metadata</a>
+  </div>
+</section>
+
+<section class="panel" id="yt-pick">
+  <h2 class="panel-title">what to pull</h2>
+  <div class="row wrap modes">
+    <label class="check"><input type="radio" name="mode" value="whole" checked> <kbd>w</kbd> whole video</label>
+    <label class="check"><input type="radio" name="mode" value="chapters" {% if not meta.has_chapters %}disabled{% endif %}> <kbd>c</kbd> selected chapters</label>
+    <label class="check"><input type="radio" name="mode" value="split" {% if not meta.has_chapters %}disabled{% endif %}> <kbd>s</kbd> every chapter as its own file</label>
+    <label class="check"><input type="radio" name="mode" value="range"> <kbd>r</kbd> time range</label>
+    <label class="check"><input type="radio" name="mode" value="last"> <kbd>l</kbd> last N</label>
+  </div>
+
+  {% if meta.has_chapters %}
+  <table class="grid chapters" id="chapters">
+    <thead>
+      <tr>
+        <th style="width: 3ch"></th>
+        <th class="num" style="width: 4ch">#</th>
+        <th>start</th><th>end</th><th class="num">length</th><th>title</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for c in meta.chapters %}
+      <tr class="chapline" data-number="{{ loop.index }}" data-start="{{ c.start }}" data-end="{{ c.end }}" tabindex="0">
+        <td><input type="checkbox" class="chapsel" data-number="{{ loop.index }}"></td>
+        <td class="num dim">{{ loop.index }}</td>
+        <td class="accent">{{ c.start|hmsf }}</td>
+        <td class="dim">{{ c.end|hmsf }}</td>
+        <td class="num">{{ c.duration|hms }}</td>
+        <td>{{ c.title }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  <p class="dim note">
+    Chapters are resolved <b>numerically</b> from the cached metadata — the title is shown but
+    never matched on, because these titles carry <code>｜</code> and emoji and a regex over them
+    is exactly the thing that breaks.
+  </p>
+  {% else %}
+  <p class="dim note">This video has no chapters. Use a time range or the last-N option.</p>
+  {% endif %}
+
+  <div class="pickrow" id="range-row" hidden>
+    <div class="row wrap">
+      <label class="field" style="flex: 0 1 26ch">
+        <span class="label">from</span>
+        <input id="range-start" type="text" spellcheck="false" placeholder="01:00:00" value="">
+      </label>
+      <label class="field" style="flex: 0 1 26ch">
+        <span class="label">to</span>
+        <input id="range-end" type="text" spellcheck="false" placeholder="01:00:30 or inf" value="">
+      </label>
+      <span class="dim">accepted: <code>90</code>, <code>1:30</code>, <code>00:01:30.500</code>; <code>inf</code> as an end means "to the end"</span>
+    </div>
+  </div>
+
+  <div class="pickrow" id="last-row" hidden>
+    <div class="row wrap">
+      <label class="field" style="flex: 0 1 26ch">
+        <span class="label">last</span>
+        <input id="last-amount" type="text" spellcheck="false" placeholder="2:00" value="">
+      </label>
+      <span class="dim">measured backwards from the end by yt-dlp itself, against the true duration</span>
+    </div>
+  </div>
+
+  <div class="selsum" id="selsum">whole video · {{ meta.duration|hms }}</div>
+</section>
+
+<section class="panel" id="yt-output">
+  <h2 class="panel-title">output</h2>
+  <div class="row wrap">
+    <label class="field">
+      <span class="label">dest</span>
+      <input id="yt-dest" type="text" spellcheck="false" value="{{ yts.dest }}">
+    </label>
+  </div>
+
+  <div class="row wrap containers">
+    <label class="check"><input type="radio" name="container" value="mkv" checked> <kbd>m</kbd> MKV <span class="dim">(default)</span></label>
+    <label class="check"><input type="radio" name="container" value="mp4"> MP4</label>
+    <label class="check"><input type="checkbox" id="audio-only"> audio only</label>
+    <label class="check"><input type="checkbox" id="overwrite"> overwrite an existing file</label>
+  </div>
+  <p class="dim note" id="container-note">
+    <b class="green">MKV is right here for the opposite reason it is wrong for GoPro.</b>
+    There is no telemetry track in a YouTube download, and YouTube's top tiers are VP9/AV1 with
+    Opus — Matroska carries them and plays everywhere that matters.
+  </p>
+  <p class="note amber" id="mp4-note" hidden>
+    <b>MP4 does not re-encode.</b> Measured on ffmpeg 9.0.1, VP9+Opus remuxes into an MP4
+    losslessly in 14.5 s. The cost is compatibility, not quality: the result is a
+    <code>vp09</code> MP4, and <b>Premiere Pro, QuickTime and Windows' own players will not
+    open it</b>. Pick MP4 only if you know the thing you are feeding reads vp09.
+  </p>
+
+  <div class="row wrap trims">
+    <label class="check"><input type="radio" name="trim" value="none" checked> <kbd>t</kbd> keep what was delivered</label>
+    <label class="check"><input type="radio" name="trim" value="{{ trim_keyframe }}"> trim the head padding to a keyframe</label>
+  </div>
+  <p class="dim note">
+    The trim is a single lossless pass onto a probed keyframe at or after your start time.
+    It <b class="amber">refuses</b> — and keeps the padded file — whenever the nearest keyframe
+    is more than {{ '%.1f'|format(max_overshoot) }} s late, because trimming past that point
+    would cut off the front of the very thing you asked for. Measured worst case on a 4K
+    section: 3.578 s late. This is the inverse of the GoPro rule, where snapping up into the
+    action is free.
+  </p>
+</section>
+
+<section class="panel" id="cookie-panel">
+  <h2 class="panel-title">cookies</h2>
+  {% include "_ytcookies.html" %}
+</section>
+
+<section class="panel" id="pad-panel" hidden>
+  <h2 class="panel-title">what a range actually gives you</h2>
+  <p class="note">
+    <b class="amber">You get more than you asked for, at the front.</b> yt-dlp seeks with
+    <code>ffmpeg -ss</code> before the input, so the demuxer walks back to a keyframe and the
+    file starts early. Measured:
+  </p>
+  <pre class="check-detail">asked 01:00:00.000-01:00:15.000 (15.000s)
+got   17.428s starting at 00:59:57.572  (-2.428s)</pre>
+  <p class="dim note">
+    2.4–2.5 s at 2160p, stable to a frame across requests — but <b>9.991 s</b> on a 20 s request
+    from a 480p source, where the container started at the audio seek point and the first video
+    packet arrived 4.266 s later. The tail is accurate. Nothing is estimated here: after the
+    download the exact delivered offset is measured from the finished file and reported.
+  </p>
+</section>
+
+<section class="panel" id="plan-panel">
+  <h2 class="panel-title">plan &amp; preflight</h2>
+  <p class="dim note">
+    Planning resolves the real format through yt-dlp itself (offline, from the cached metadata)
+    and runs the engine's preflight. Nothing is downloaded and nothing is written except the
+    work folder.
+  </p>
+  <div class="row">
+    <button class="btn accent" id="btn-plan"><kbd>p</kbd> plan + preflight</button>
+    <button class="btn" id="btn-go" disabled><kbd>enter</kbd> start download</button>
+    <span class="grow"></span>
+    <span class="dim" id="plan-state">not planned yet</span>
+  </div>
+  <div id="plan-out"></div>
+</section>
+
+<script id="yt-data" type="application/json">{{ payload|tojson }}</script>
+{% endif %}
+{% endblock %}
+
+{% block keys %}
+<span class="key-item"><kbd>w</kbd>/<kbd>c</kbd>/<kbd>s</kbd>/<kbd>r</kbd>/<kbd>l</kbd> mode</span>
+<span class="key-item"><kbd>j</kbd>/<kbd>k</kbd> chapter</span>
+<span class="key-item"><kbd>space</kbd> toggle</span>
+<span class="key-item"><kbd>a</kbd> all</span>
+<span class="key-item"><kbd>x</kbd> none</span>
+<span class="key-item"><kbd>m</kbd> container</span>
+<span class="key-item"><kbd>t</kbd> trim</span>
+<span class="key-item"><kbd>K</kbd> cookies</span>
+<span class="key-item"><kbd>p</kbd> plan</span>
+<span class="key-item"><kbd>enter</kbd> download</span>
+<span class="key-item"><kbd>esc</kbd> back</span>
+{% endblock %}
+
+{% block scripts %}<script src="/static/ytcookies.js"></script>
+<script src="/static/ytvideo.js"></script>{% endblock %}

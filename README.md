@@ -77,9 +77,16 @@ Output is **MKV**, which is the opposite of the GoPro rule and deliberately so: 
 tiers are VP9/AV1 + Opus. `--mp4` remuxes losslessly but produces a `vp09` file Premiere,
 QuickTime and Windows will not open.
 
-Cookies come from Edge by default so unlisted and private uploads on your own channel work — but
-**Edge locks its cookie database while running**, and this app launches Edge itself. When that
-happens the tool says so and continues anonymously; use `--cookies-file` for a private video.
+**Authentication is the awkward part.** `--cookies-from-browser edge` effectively never works
+here: background `msedgewebview2.exe` processes hold the Edge profile's cookie database open, and
+other Windows apps keep them alive — verified with the Edge browser fully closed, so closing Edge
+does not help. Export a `cookies.txt` and pass `--cookies-file`.
+
+That matters more than it used to, because YouTube has started refusing **anonymous** requests
+from this machine with a bot check, even for public videos. It is rate/reputation-based rather
+than permanent — an anonymous download succeeded earlier the same day — but preflight cannot
+predict it, so a clean preflight can still fail at extraction. The failure is loud and free: it
+happens before any bytes move.
 
 ## How it decides what to merge
 

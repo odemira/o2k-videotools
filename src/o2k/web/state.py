@@ -257,7 +257,15 @@ class JobRecord:
     planned_duration: float
     planned_bytes: int
     state: str = JobState.PENDING
-    job: RenderJob | None = None
+    job: Any = None
+    """The engine's job object.
+
+    ``RenderJob`` for a render, ``youtube.DownloadJob`` for a download.  Both expose a
+    ``job_id`` and a thread-safe ``cancel()``, which is all ``/api/job/<id>/cancel``
+    needs -- and cancellation must be reachable for both, so this field is deliberately
+    not narrowed to ``RenderJob``.
+    """
+
     latest: Progress | None = None
     result: JobResult | None = None
     error: str = ""
@@ -274,6 +282,20 @@ class JobRecord:
     @property
     def active(self) -> bool:
         return self.state in (JobState.PENDING, JobState.RUNNING, JobState.CANCELLING)
+
+    @property
+    def kind(self) -> str:
+        """``render`` here; ``youtube`` on :class:`o2k.web.ytstate.YtJobRecord`."""
+        return "render"
+
+    @property
+    def page_url(self) -> str:
+        """Where to watch this job.
+
+        Every job lives in ``AppState.jobs`` and speaks the same socket, so the nav bar
+        has to ask the record itself which screen draws it rather than assuming a render.
+        """
+        return f"/render/{self.id}"
 
     def progress_dict(self) -> dict[str, Any]:
         p = self.latest
@@ -363,6 +385,7 @@ class AppState:
         output_root: str | None = None,
         edits_dirname: str = "edits",
         max_workers: int = 4,
+        youtube_dest: str | None = None,
     ) -> None:
         self.library_root = library_root
         self.output_root = output_root or library_root
@@ -383,6 +406,8 @@ class AppState:
         self.edits: dict[str, SessionEdit] = {}
         self.jobs: dict[str, JobRecord] = {}
         self._kf_index: KeyframeIndex | None = None
+        self._youtube: Any = None
+        self.youtube_dest = youtube_dest
 
     # -- plumbing ------------------------------------------------------------------
 
@@ -391,6 +416,19 @@ class AppState:
         if self._kf_index is None:
             self._kf_index = default_index()
         return self._kf_index
+
+    @property
+    def youtube(self) -> Any:
+        """The YouTube screen's state, built on first use.
+
+        Imported lazily: ``ytstate`` needs :class:`JobRecord` from here, and a download
+        job record lives in ``self.jobs`` alongside the renders so one socket serves both.
+        """
+        if self._youtube is None:
+            from .ytstate import YouTubeState
+
+            self._youtube = YouTubeState(self, dest=self.youtube_dest)
+        return self._youtube
 
     async def run_blocking(self, fn: Callable[..., Any], /, *args: Any, **kwargs: Any) -> Any:
         """Run one engine call in the pool.  Nothing slow may touch the event loop."""

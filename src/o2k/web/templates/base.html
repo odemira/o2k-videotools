@@ -18,8 +18,9 @@
   <a href="/" class="tab {% if self.screen() == 'sources' %}on{% endif %}" data-key="1"><b>1</b> sources</a>
   <a href="/sessions" class="tab {% if self.screen() == 'sessions' %}on{% endif %}" data-key="2"><b>2</b> sessions</a>
   {% if active_jobs %}
-  <a href="/render/{{ active_jobs[-1].id }}" class="tab live {% if self.screen() == 'job' %}on{% endif %}" data-key="3"><b>3</b> render <span class="dot"></span>{{ active_jobs|length }} running</a>
+  <a href="{{ active_jobs[-1].page_url }}" class="tab live {% if self.screen() in ('job', 'ytjob') %}on{% endif %}" data-key="3"><b>3</b> {{ 'download' if active_jobs[-1].kind == 'youtube' else 'render' }} <span class="dot"></span>{{ active_jobs|length }} running</a>
   {% endif %}
+  <a href="/youtube" class="tab {% if self.screen() in ('youtube', 'ytvideo', 'ytjob') %}on{% endif %}" data-key="4"><b>4</b> youtube</a>
   <span class="tabs-fill"></span>
   <span class="statusbit">
     {%- if scan.status == 'running' -%}
@@ -40,7 +41,7 @@
 
 <footer class="keybar" id="keybar">
   {% block keys %}{% endblock %}
-  <span class="key-item"><kbd>1</kbd>/<kbd>2</kbd> screens</span>
+  <span class="key-item"><kbd>1</kbd>/<kbd>2</kbd>/<kbd>4</kbd> screens</span>
   <span class="key-item"><kbd>?</kbd> keys</span>
 </footer>
 

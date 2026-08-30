@@ -17,7 +17,7 @@
   const $ = (id) => document.getElementById(id);
   const bar = $('job-bar'), pctEl = $('job-pct'), stateEl = $('job-state');
   const logEl = $('job-log'), wsEl = $('j-ws'), cancel = $('btn-cancel');
-  let ticking = null, sock = null, backoff = 500, closed = false;
+  let ticking = null, sock = null;
 
   function paint(s) {
     snap = Object.assign(snap, s);
@@ -95,32 +95,18 @@
     }
   }
 
-  function connect() {
-    if (closed) return;
-    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    sock = new WebSocket(`${proto}://${location.host}/ws/job/${encodeURIComponent(jobId)}`);
-    sock.onopen = () => { backoff = 500; wsEl.textContent = 'live'; wsEl.className = 'green'; };
-    sock.onmessage = (ev) => {
-      const msg = JSON.parse(ev.data);
-      if (msg.type === 'log') {
-        logEl.textContent += (logEl.textContent ? '\n' : '') + msg.line;
-        logEl.scrollTop = logEl.scrollHeight;
-        return;
-      }
-      if (msg.type === 'tick') { snap.elapsed = msg.elapsed; $('j-elapsed').textContent = O2K.hms(msg.elapsed); return; }
-      if (msg.type === 'error') { wsEl.textContent = msg.message; wsEl.className = 'red'; return; }
-      paint(msg);
-      if (msg.type === 'done') { closed = true; wsEl.textContent = 'finished'; wsEl.className = 'dim'; }
-    };
-    sock.onclose = () => {
-      if (closed) return;
-      wsEl.textContent = 'reconnecting…';
-      wsEl.className = 'amber';
-      setTimeout(connect, backoff);
-      backoff = Math.min(8000, backoff * 2);
-    };
-    sock.onerror = () => { try { sock.close(); } catch (e) {} };
+  function onMessage(msg) {
+    if (msg.type === 'log') {
+      logEl.textContent += (logEl.textContent ? '\n' : '') + msg.line;
+      logEl.scrollTop = logEl.scrollHeight;
+      return;
+    }
+    if (msg.type === 'tick') { snap.elapsed = msg.elapsed; $('j-elapsed').textContent = O2K.hms(msg.elapsed); return; }
+    if (msg.type === 'error') { wsEl.textContent = msg.message; wsEl.className = 'red'; return; }
+    paint(msg);
   }
+
+  function say(text, cls) { wsEl.textContent = text; wsEl.className = cls; }
 
   /* Belt and braces: even with a dead socket the elapsed clock keeps moving and the
      snapshot is re-fetched, so a long render never looks stalled when it is not. */
@@ -128,7 +114,7 @@
     if (!snap.active) { clearInterval(ticking); return; }
     snap.elapsed += 1;
     $('j-elapsed').textContent = O2K.hms(snap.elapsed);
-    if (!sock || sock.readyState !== WebSocket.OPEN) {
+    if (!sock || !sock.isOpen()) {
       try { paint(await O2K.api('/api/job/' + encodeURIComponent(jobId))); } catch (e) {}
     }
   }, 1000);
@@ -148,5 +134,5 @@
   });
 
   paint(snap);
-  connect();
+  sock = O2K.jobSocket(jobId, { onMessage, onState: say });
 })();

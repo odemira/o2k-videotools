@@ -1,8 +1,14 @@
-"""FastAPI app: four screens, a JSON API for the interactive bits, one WebSocket.
+"""FastAPI app: five screens, a JSON API for the interactive bits, one WebSocket.
 
 Pages are server-rendered so a reload always lands on the truth -- particularly the render
 screen, which has to survive a reload thirty minutes into a job.  JavaScript only adds the
-things HTML cannot do: the drag on the seam picker, and the live progress socket.
+things HTML cannot do: the drag on the seam picker, the YouTube chapter picker, and the
+live progress socket.
+
+The YouTube screen shares the job machinery wholesale -- ``/ws/job/<id>``,
+``/api/job/<id>`` and ``/api/job/<id>/cancel`` serve a download exactly as they serve a
+render, because ``o2k.youtube.DownloadJob`` normalises its progress into the same
+``jobs.Progress`` type.
 
 Bound to 127.0.0.1 by the launcher.  This process can write to irreplaceable footage, so
 nothing here listens on anything else.
@@ -21,9 +27,10 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from .. import youtube as yt
 from ..grouping import IncompatibleGroupError
 from ..jobs import JobState
-from . import thumbstrip
+from . import thumbstrip, ytstate
 from .state import AppState, hms, hmsf, human_bytes, iso_dates
 
 log = logging.getLogger("o2k.web")
@@ -338,8 +345,13 @@ def create_app(state: AppState | None = None, **kwargs: Any) -> FastAPI:
         except KeyError:
             raise HTTPException(404, f"no job {job_id}") from None
         if record.job is not None and record.active:
+            # Blocking: a render writes `q` and waits, a download runs a PowerShell tree
+            # kill (measured 1.1 s).  Either can outlive the job itself -- the download
+            # above finished *during* its own cancel -- so the terminal state the job
+            # thread wrote must not be overwritten with "cancelling" afterwards.
             await st.run_blocking(record.job.cancel)
-            record.state = JobState.CANCELLING
+            if not record.finished:
+                record.state = JobState.CANCELLING
         return JSONResponse(record.as_dict())
 
     @app.websocket("/ws/job/{job_id}")
@@ -379,6 +391,143 @@ def create_app(state: AppState | None = None, **kwargs: Any) -> FastAPI:
                 await ws.close()
             except Exception:
                 pass
+
+    # ---------------------------------------------------------------- 5. youtube
+
+    @app.get("/youtube", response_class=HTMLResponse)
+    async def youtube_home(request: Request) -> HTMLResponse:
+        yts = st.youtube
+        status = yts.cached_status()
+        return page(
+            request,
+            "yt.html",
+            yts=yts,
+            recent=[r.as_dict() for r in yts.recent],
+            cookie=None if status is None else yts.cookie_dict(status),
+            default_dest=yt.DEFAULT_DEST,
+        )
+
+    @app.get("/youtube/{video_id}", response_class=HTMLResponse)
+    async def youtube_video(request: Request, video_id: str) -> HTMLResponse:
+        """One video, server-rendered from the engine's metadata cache.
+
+        A warm cache read was measured at 0.000 s against 6.27 s cold, so this is a
+        normal page load and not something that has to be fetched by script.  It still
+        goes through the pool: a *cold* read shells out to yt-dlp.
+        """
+        yts = st.youtube
+        refresh = request.query_params.get("refresh") in ("1", "true", "on")
+        meta = None
+        error = ""
+        try:
+            meta = await st.run_blocking(yts.meta, video_id, refresh=refresh)
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+        status = yts.cached_status()
+        return page(
+            request,
+            "ytvideo.html",
+            yts=yts,
+            video_id=video_id,
+            meta=meta,
+            payload=None if meta is None else ytstate.meta_dict(meta),
+            meta_error=error,
+            cookie=None if status is None else yts.cookie_dict(status),
+            trim_keyframe=yt.TRIM_KEYFRAME,
+            max_overshoot=yt.MAX_SNAP_OVERSHOOT,
+        )
+
+    @app.post("/api/yt/meta")
+    async def api_yt_meta(payload: dict = Body(...)) -> JSONResponse:
+        url = str((payload or {}).get("url") or "")
+        refresh = bool((payload or {}).get("refresh"))
+        try:
+            meta = await st.run_blocking(st.youtube.meta, url, refresh=refresh)
+        except yt.YouTubeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(400, f"{type(exc).__name__}: {exc}") from exc
+        return JSONResponse({"ok": True, "video": ytstate.meta_dict(meta)})
+
+    @app.get("/api/yt/cookies")
+    async def api_yt_cookies(refresh: bool = Query(False)) -> JSONResponse:
+        """The offline cookie probe.
+
+        Not an error path.  ``--cookies-from-browser edge`` fails whenever Edge is
+        running and this app is what launched Edge, so "unavailable, continuing
+        anonymously" is the expected answer and is reported as a note.
+        """
+        yts = st.youtube
+        status = await st.run_blocking(yts.cookie_status, refresh=refresh)
+        return JSONResponse(yts.cookie_dict(status))
+
+    @app.post("/api/yt/cookies")
+    async def api_yt_set_cookies(payload: dict = Body(...)) -> JSONResponse:
+        yts = st.youtube
+        try:
+            yts.set_cookies(
+                str((payload or {}).get("mode") or "browser"),
+                str((payload or {}).get("file") or ""),
+            )
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        status = await st.run_blocking(yts.cookie_status, refresh=True)
+        return JSONResponse(yts.cookie_dict(status))
+
+    @app.post("/api/yt/dest")
+    async def api_yt_dest(payload: dict = Body(...)) -> JSONResponse:
+        try:
+            dest = st.youtube.set_dest(str((payload or {}).get("dest") or ""))
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return JSONResponse({"ok": True, "dest": dest})
+
+    @app.post("/api/yt/plan")
+    async def api_yt_plan(payload: dict = Body(...)) -> JSONResponse:
+        """Plan + preflight, without downloading anything.
+
+        Several yt-dlp invocations (format resolution, output-name prediction) and a
+        cookie probe, all offline and all on the pool.
+        """
+        try:
+            request_obj, checks = await st.run_blocking(st.youtube.plan, payload or {})
+        except yt.YouTubeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(400, f"{type(exc).__name__}: {exc}") from exc
+        return JSONResponse(_yt_plan_dict(request_obj, checks))
+
+    @app.post("/api/yt/download")
+    async def api_yt_download(payload: dict = Body(...)) -> JSONResponse:
+        try:
+            request_obj, checks = await st.run_blocking(st.youtube.plan, payload or {})
+        except yt.YouTubeError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        except Exception as exc:
+            raise HTTPException(400, f"{type(exc).__name__}: {exc}") from exc
+        body = _yt_plan_dict(request_obj, checks)
+        if body["blocked"]:
+            # The engine's verdict stands.  There is no force flag here either.
+            return JSONResponse({"ok": False, **body}, status_code=409)
+        record = st.youtube.start(request_obj, body["plan"])
+        return JSONResponse({"ok": True, "job_id": record.id})
+
+    @app.get("/download/{job_id}", response_class=HTMLResponse)
+    async def yt_job_page(request: Request, job_id: str) -> HTMLResponse:
+        try:
+            record = st.job(job_id)
+        except KeyError:
+            raise HTTPException(404, f"no job {job_id}") from None
+        if not isinstance(record, ytstate.YtJobRecord):
+            return RedirectResponse(record.page_url, status_code=303)
+        return page(
+            request,
+            "ytjob.html",
+            record=record,
+            snapshot=record.as_dict(),
+            cancel_note=ytstate.cancel_note(record),
+        )
+
 
     return app
 
@@ -421,6 +570,27 @@ def session_notices(session) -> list[dict[str, Any]]:
         for i in plan.issues:
             add(i.code, i.severity, i.message, "", i.members)
     return out
+
+
+
+def _yt_plan_dict(request_obj, checks) -> dict[str, Any]:
+    """One planned retrieval and its preflight, whole.
+
+    Never collapsed: a blocking check is rendered with the engine's own message and its
+    own numbers, exactly as the render screen renders ``preflight.Check``.
+    """
+    rows = [ytstate.check_dict(c) for c in checks]
+    return {
+        "ok": True,
+        "blocked": any(r["blocking"] for r in rows),
+        "counts": {
+            "block": sum(1 for r in rows if r["severity"] == "block"),
+            "warning": sum(1 for r in rows if r["severity"] == "warning"),
+            "info": sum(1 for r in rows if r["severity"] == "info"),
+        },
+        "plan": ytstate.request_dict(request_obj),
+        "checks": rows,
+    }
 
 
 def _thumb_roots() -> list[str]:
