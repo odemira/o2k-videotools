@@ -372,3 +372,120 @@ even the drive letter in `D:\...` breaks the parse.
 
 Note this is specifically about *filter* arguments. Ordinary input/output path arguments are fine
 with backslashes, and UNC output paths work correctly — both verified.
+
+---
+
+# yt-dlp invariants
+
+Measured against the user's own channel with `yt-dlp 2026.08.19`. These are numbered from 20
+to continue the ffmpeg series above, which ends at 19.
+
+## 20. The obvious "max quality" selector resolves to HLS, and HLS + `--download-sections` HANGS
+
+YouTube advertises the same 2160p60 VP9 encode **twice**: as a range-addressable `https` URL
+(itag 315, tbr 18477) and through an HLS manifest (itag 628, manifest tbr 28621). Sorting with
+`-S "...,br,..."` ranks the inflated manifest bitrate first:
+
+```
+-f "bv*+ba/b" -S "res,fps,hdr:12,vcodec,br,acodec,asr"   ->  628+140  proto=m3u8_native
+-f "bv*[protocol^=https]+ba[protocol^=https]/b[...]"     ->  315+140  proto=https+https
+```
+
+Feeding the HLS format to `--download-sections` puts ffmpeg's hls demuxer into an endless loop
+(`keepalive request failed`, `Cannot reuse HTTP connection for different host`): **0 bytes in
+180 s, never exits**, and it orphans Windows processes.
+
+So the protocol pin is not an optimisation, it is what makes the feature work at all. There is
+**no HLS fallback** — a fallback that hangs is worse than a refusal — and preflight hard-blocks
+any section download whose resolved format is m3u8.
+
+**`protocol^=http_dash` matches nothing on this channel.** The advertised protocols are
+`['https', 'm3u8_native', 'mhtml']`; yt-dlp reports YouTube's range-addressable DASH
+representations as plain `https`. Verified: that selector errors with "Requested format is not
+available".
+
+## 21. Range downloads really do transfer only their own bytes
+
+Measured end to end on a 2 h 19 m, 19.26 GB 4K60 upload, pulling 15 s:
+
+```
+40,909,130 bytes written   =  0.21 % of the file   in 13.6 s
+```
+
+and at the socket level, `bytes=9790004365-` — one seek straight into the section, 3 connections,
+1 redirect. Confirmed independently with curl: `206 Partial Content`, exact `Content-Range`.
+
+For comparison the full file at the measured 4.19 MB/s single-connection rate would be **77
+minutes**. This is the entire point of the feature.
+
+## 22. `--download-sections` padding is head-only, real, and variable
+
+You get *more* than you asked for, at the front, because the demuxer seeks back:
+
+```
+asked 01:00:00.000-01:00:15.000 (15.000s)
+got   17.428s starting at 00:59:57.572  (-2.428s)
+```
+
+Measured 2.412-2.428 s at 2160p (stable to one frame across requests) but **9.991 s** on a 20 s
+request at 480p, where the container starts at the *audio* seek point and the first video packet
+sits 4.266 s later. The two tracks seek independently, so report container start and video start
+separately. Always tell the user the offset they actually got.
+
+**`--force-keyframes-at-cuts` stays off** — it forces a full re-encode.
+
+## 23. The GoPro snap-UP rule inverts here
+
+Invariant #3 snaps an `inpoint` **up** because the user is deleting dead time and overshoot is
+free. Downloading a section is the opposite: the user is targeting a moment, so overshoot
+*loses* it. Measured on a 4K section with keyframes at 0.000 and 6.006, a requested start of
+2.428 snapped up would begin **3.578 s late** — past the thing you wanted.
+
+So head-trimming defaults to off, and `--trim keyframe` **refuses** above 1.5 s rather than
+cutting past the action.
+
+## 24. `--print` silently destroys non-ASCII
+
+```
+--print title  ->  SWS Sprints @ KIP Palmela |  +  =  in Final B and P17 to
+```
+
+Every emoji gone, exit 0, no warning. `PYTHONIOENCODING=utf-8` and `PYTHONUTF8=1` do not help.
+Use `--print-to-file` (correct UTF-8, CRLF line endings) or `--dump-single-json` (safe because it
+is ASCII-escaped). The on-disk filenames are fine — `｜` and emoji survive — so only the
+*reporting* channel is lossy, which is exactly how a 19 GB file gets renamed wrongly.
+
+## 25. Three environment traps
+
+- **yt-dlp finds the wrong ffmpeg.** Left alone it resolves `ffmpeg` off `PATH` and picks up
+  chocolatey's **7.1.1**, not the scoop **9.0.1** every measurement here was taken against.
+  Always pass `--ffmpeg-location`.
+- **`--cookies-from-browser edge` fails whenever Edge is running** (`Could not copy Chrome cookie
+  database`, exit 1, extraction aborts). The DB is locked even from the WSL side, so snapshotting
+  does not help — and this app launches Edge itself, so that is the *normal* state. Probe cookie
+  availability offline first, then fall back to anonymous.
+- **`--trim-filenames` counts code points; Windows MAX_PATH counts UTF-16 units.** An emoji is
+  1 code point but 2 units, so `--trim-filenames 40` produced a 43-unit stem. Derive the budget
+  from the actual work directory and truncate with yt-dlp's field slicing so the `[<id>]` always
+  survives.
+
+## 26. `q`-cancellation does not reach through yt-dlp
+
+Invariant #10's graceful `q\n` works for a direct ffmpeg child. yt-dlp does **not** forward stdin
+to the ffmpeg it spawns: a section download was still running 30 s after `q`. The process tree is
+five deep across two shims, and killing only direct children left **four orphans holding a 281 MB
+file**.
+
+Cancel by PowerShell tree-kill matched on the work directory — the one string every process in
+the tree carries — expanded to all descendants and stopped leaf-first. Measured: **1.1 s, zero
+survivors**, `.part` preserved.
+
+## 27. MKV is right here for the opposite reason it is wrong for GoPro
+
+Invariant #2 disqualifies Matroska for GoPro output because it cannot carry `gpmd`. There is no
+telemetry in a YouTube download, and YouTube's top tiers are VP9/AV1 + Opus — so **MKV is the
+correct default** and forcing MP4 is the mistake.
+
+Note the warning is *not* "MP4 re-encodes": measured on ffmpeg 9.0.1, VP9+Opus remuxes to a
+`vp09`/`Opus` MP4 losslessly in 14.5 s. The real cost is that Premiere, QuickTime and Windows
+will not open the result.

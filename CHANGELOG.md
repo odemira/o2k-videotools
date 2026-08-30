@@ -13,6 +13,33 @@ the footage, not API stability:
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-08-30
+
+### Added
+
+- **YouTube retrieval** (`o2k-yt`), the half of the tool that was specified in the plan but
+  never built in 0.1.x. Whole video, a chapter, several chapters, `--split-chapters`, an
+  arbitrary time range, or `--last`. Metadata is fetched once per video and cached, so chapter
+  lists and range validation never touch the network again.
+- Chapter ranges are derived **numerically** from the cached JSON rather than by matching
+  titles, which on this channel contain emoji and `｜`.
+- Cookies from Edge by default, with an offline availability probe and graceful fallback to
+  anonymous, since Edge locks its cookie database while running and this app launches Edge.
+- Local lossless trimming of a downloaded section, reusing `timeline.build_plan`.
+- Invariants 20-27 in `docs/ffmpeg-invariants.md`, covering yt-dlp.
+
+### Notes
+
+- A range transfers only its own bytes: 15 s of a 2 h 19 m / 19.26 GB upload measured at
+  40.9 MB (0.21 %) in 13.6 s.
+- The obvious `-S "...,br,..."` selector resolves to **HLS**, and HLS with
+  `--download-sections` hangs indefinitely at 0 bytes rather than downloading slowly. Formats
+  are pinned to `protocol^=https` with no HLS fallback, and preflight blocks a section download
+  that resolves to m3u8.
+- Audio defaults to AAC 129 kbps over Opus 93 kbps, because the ranking puts bitrate ahead of
+  codec. Kept deliberately: these files go into Premiere, where AAC is the safer input. Move
+  `acodec` before `br` in the sort string to prefer Opus.
+
 ## [0.1.1] - 2026-08-30
 
 ### Fixed
@@ -70,6 +97,7 @@ Both found by the test suite before any real render, and both would have been si
 - CI runs the portable subset only (73 tests). The media and WSL-bridge tests are
   meaningful solely on the target machine.
 
-[Unreleased]: https://github.com/odemira/o2k-videotools/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/odemira/o2k-videotools/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/odemira/o2k-videotools/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/odemira/o2k-videotools/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/odemira/o2k-videotools/releases/tag/v0.1.0

@@ -16,6 +16,7 @@ dev = ["pytest", "pytest-asyncio"]
 
 [project.scripts]
 o2k = "o2k.__main__:main"
+o2k-yt = "o2k.youtube:main"
 
 [build-system]
 requires = ["setuptools>=68"]

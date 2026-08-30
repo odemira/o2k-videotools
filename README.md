@@ -46,6 +46,41 @@ o2k --output-root ./scratch      # send renders somewhere safe while experimenti
 Binds `127.0.0.1` only — there is deliberately no flag to change that, because this app can
 write to irreplaceable footage.
 
+## Downloading from YouTube
+
+```bash
+o2k-yt <url> --info                      # title, duration, chapters, formats
+o2k-yt <url> --chapters                  # list chapters with their ranges
+o2k-yt <url>                             # whole video, max quality
+o2k-yt <url> -c 3                        # just chapter 3
+o2k-yt <url> --split-chapters            # every chapter as its own file
+o2k-yt <url> -r 01:00:00-01:00:30        # a time range
+o2k-yt <url> --last 2:00                 # the final two minutes
+o2k-yt <url> -r 41:12-41:48 --dry-run    # plan and preflight only
+```
+
+A range pulls **only its own bytes**: 15 s out of a 2 h 19 m, 19.26 GB upload measured at
+40.9 MB — 0.21 % of the file, in 13.6 s. That is the point of the feature; downloading two
+hours for a 30-second overtake is what this exists to avoid.
+
+Sections carry **head padding** because the demuxer seeks back to a keyframe, and the tool
+always tells you what you actually got:
+
+```
+asked 01:00:00.000-01:00:15.000 (15.000s); got 17.428s starting at 00:59:57.572 (-2.428s)
+```
+
+Padding is 2-3 s at 2160p but was measured at 10 s on a 480p source. `--trim keyframe` removes
+it losslessly, and **refuses** above 1.5 s rather than cutting past the moment you wanted.
+
+Output is **MKV**, which is the opposite of the GoPro rule and deliberately so: YouTube's top
+tiers are VP9/AV1 + Opus. `--mp4` remuxes losslessly but produces a `vp09` file Premiere,
+QuickTime and Windows will not open.
+
+Cookies come from Edge by default so unlisted and private uploads on your own channel work — but
+**Edge locks its cookie database while running**, and this app launches Edge itself. When that
+happens the tool says so and continues anonymously; use `--cookies-file` for a private video.
+
 ## How it decides what to merge
 
 Sources are read from `<library>/<YYYY-MM-DD>/<Camera>/`, or from a card at `DCIM/1NNGOPRO/`.
