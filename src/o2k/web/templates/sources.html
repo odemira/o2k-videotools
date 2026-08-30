@@ -1,0 +1,119 @@
+{% extends "base.html" %}
+{% block screen %}sources{% endblock %}
+{% block title %}o2k · sources{% endblock %}
+{% block cmd %}o2k scan {{ state.library_root }}{% endblock %}
+
+{% block content %}
+<section class="panel" id="scan-panel" data-status="{{ scan.status }}">
+  <h2 class="panel-title">library</h2>
+
+  <div class="row">
+    <label class="field">
+      <span class="label">root</span>
+      <input id="root" type="text" value="{{ state.library_root }}" spellcheck="false">
+    </label>
+    <button id="btn-scan" class="btn accent" {% if scan.status == 'running' %}disabled{% endif %}>
+      <kbd>r</kbd> {% if state.scan %}re-scan{% else %}scan{% endif %}
+    </button>
+  </div>
+
+  <div class="progress-line" id="scan-progress" {% if scan.status != 'running' %}hidden{% endif %}>
+    <div class="bar"><div class="bar-fill" id="scan-bar" style="width: {{ scan.percent }}%"></div></div>
+    <div class="mono-line" id="scan-msg">{{ scan.phase }} · {{ scan.message }}</div>
+  </div>
+
+  {% if scan.status == 'error' %}
+  <div class="callout red">
+    <b>scan failed</b>
+    <pre>{{ scan.error }}</pre>
+  </div>
+  {% endif %}
+
+  {% if scan_result %}
+  <dl class="stats">
+    <div><dt>files</dt><dd>{{ scan_result.files|length }}</dd></div>
+    <div><dt>clips</dt><dd>{{ state.clipset.clips|length if state.clipset else '-' }}</dd></div>
+    <div><dt>sessions</dt><dd>{{ state.sessionset.sessions|length if state.sessionset else '-' }}</dd></div>
+    <div><dt>cameras</dt><dd>{{ scan_result.cameras|length }}</dd></div>
+    <div><dt>dates</dt><dd>{{ scan_result.dates|length }}</dd></div>
+    <div><dt>bytes</dt><dd>{{ scan_result.total_bytes|bytes }}</dd></div>
+    <div><dt>skipped</dt><dd class="{{ 'amber' if scan_result.skipped else 'dim' }}">{{ scan_result.skipped|length }}</dd></div>
+    <div><dt>took</dt><dd>{{ '%.1f'|format(scan.elapsed) }}s</dd></div>
+  </dl>
+  {% if scan_result.warnings %}
+  <div class="callout amber">
+    <b>warnings</b>
+    <ul>{% for w in scan_result.warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+  </div>
+  {% endif %}
+  <div class="row end">
+    <a class="btn accent" href="/sessions"><kbd>enter</kbd> sessions →</a>
+  </div>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2 class="panel-title">cards</h2>
+  {% if state.card_error %}
+    <div class="callout amber"><b>card detection failed</b><pre>{{ state.card_error }}</pre></div>
+  {% elif cards %}
+    <ul class="tree">
+      {% for card in cards %}
+      <li><span class="glyph">├─</span> <span class="accent">{{ card.label }}</span></li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p class="dim">no GoPro card mounted. <button class="btn ghost" id="btn-cards"><kbd>c</kbd> re-detect</button></p>
+  {% endif %}
+</section>
+
+{% if scan_result %}
+<section class="panel">
+  <h2 class="panel-title">skipped — {{ scan_result.skipped|length }} entr{{ 'y' if scan_result.skipped|length == 1 else 'ies' }}</h2>
+  <p class="dim note">
+    Everything the scan looked at and did not take as an input. This list is the safety net:
+    previous merge outputs, <code>Proxies/</code> re-encodes and <code>edits/</code> all land here,
+    and a source going missing shows up as an absence rather than a surprise.
+  </p>
+  {% if skipped_by_reason %}
+  {% for reason, entries in skipped_by_reason %}
+  <details class="skipgroup" {% if loop.first %}open{% endif %}>
+    <summary><span class="badge">{{ entries|length }}</span> <span class="accent">{{ reason }}</span></summary>
+    <ul class="tree wrap">
+      {% for e in entries %}
+      <li><span class="glyph">{{ '└─' if loop.last else '├─' }}</span> <span class="path">{{ e.path.linux }}</span></li>
+      {% endfor %}
+    </ul>
+  </details>
+  {% endfor %}
+  {% else %}
+  <p class="dim">nothing was skipped.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2 class="panel-title">folders</h2>
+  <table class="grid">
+    <thead><tr><th>date</th><th>camera</th><th class="num">files</th><th class="num">bytes</th></tr></thead>
+    <tbody>
+      {% for key, files in scan_result.by_folder().items() %}
+      <tr>
+        <td>{{ key[0].isoformat() if key[0] else '—' }}</td>
+        <td class="accent">{{ key[1] or '(no camera folder)' }}</td>
+        <td class="num">{{ files|length }}</td>
+        <td class="num dim">{{ files|sum(attribute='size')|bytes }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+{% endif %}
+{% endblock %}
+
+{% block keys %}
+<span class="key-item"><kbd>r</kbd> scan</span>
+<span class="key-item"><kbd>c</kbd> cards</span>
+<span class="key-item"><kbd>enter</kbd> sessions</span>
+{% endblock %}
+
+{% block scripts %}<script src="/static/sources.js"></script>{% endblock %}

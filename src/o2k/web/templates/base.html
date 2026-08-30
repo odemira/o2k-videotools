@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en" data-screen="{% block screen %}{% endblock %}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}o2k{% endblock %}</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+
+<header class="prompt">
+  <span class="ps1"><span class="user">o2k</span><span class="at">@</span><span class="host">karting</span><span class="colon">:</span><span class="cwd">{{ state.library_root }}</span><span class="dollar">$</span></span>
+  <span class="cmd">{% block cmd %}o2k{% endblock %}</span>
+  <span class="caret" aria-hidden="true">█</span>
+</header>
+
+<nav class="tabs" aria-label="screens">
+  <a href="/" class="tab {% if self.screen() == 'sources' %}on{% endif %}" data-key="1"><b>1</b> sources</a>
+  <a href="/sessions" class="tab {% if self.screen() == 'sessions' %}on{% endif %}" data-key="2"><b>2</b> sessions</a>
+  {% if active_jobs %}
+  <a href="/render/{{ active_jobs[-1].id }}" class="tab live {% if self.screen() == 'job' %}on{% endif %}" data-key="3"><b>3</b> render <span class="dot"></span>{{ active_jobs|length }} running</a>
+  {% endif %}
+  <span class="tabs-fill"></span>
+  <span class="statusbit">
+    {%- if scan.status == 'running' -%}
+      <span class="amber">scanning… {{ scan.message }}</span>
+    {%- elif scan.status == 'error' -%}
+      <span class="red">scan failed</span>
+    {%- elif state.scan -%}
+      <span class="dim">{{ state.scan.files|length }} files · {{ state.clipset.clips|length }} clips · {{ state.sessionset.sessions|length }} sessions</span>
+    {%- else -%}
+      <span class="dim">no scan</span>
+    {%- endif -%}
+  </span>
+</nav>
+
+<main>
+{% block content %}{% endblock %}
+</main>
+
+<footer class="keybar" id="keybar">
+  {% block keys %}{% endblock %}
+  <span class="key-item"><kbd>1</kbd>/<kbd>2</kbd> screens</span>
+  <span class="key-item"><kbd>?</kbd> keys</span>
+</footer>
+
+<div class="toast-stack" id="toasts" aria-live="polite"></div>
+
+<script src="/static/app.js"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>
