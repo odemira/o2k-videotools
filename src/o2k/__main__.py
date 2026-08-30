@@ -23,7 +23,6 @@ import shutil
 import socket
 import subprocess
 import sys
-from pathlib import Path
 
 BIND_HOST = "127.0.0.1"
 EDGE_CANDIDATES = (
@@ -74,19 +73,19 @@ def launch_edge(url: str, *, profile_dir: str | None = None) -> subprocess.Popen
         return None
 
 
-def _default_output_root() -> str:
-    """Rule 5: never write under the library while developing.
+def _default_output_root(library: str = DEFAULT_LIBRARY) -> str:
+    """Where the ``edits/`` folder goes, by default the library root.
 
-    Falls back to ``<repo>/scratch`` when it exists, so an accidental render lands
-    somewhere disposable rather than beside the originals.
+    That is the settled product decision: outputs live in ``<library>/edits/``, never
+    beside the sources, so discovery can never mistake a render for an input.
+
+    Deliberately **not** ``<repo>/scratch`` any more.  That was a development guard, and
+    once the tool is installed it becomes a trap: an editable install still sees the
+    repo, so a real 40 GB merge would silently land on the WSL VM disk instead of the
+    drive the footage lives on.  Set ``O2K_OUTPUT_ROOT`` or pass ``--output-root`` to
+    send renders somewhere disposable while experimenting.
     """
-    env = os.environ.get("O2K_OUTPUT_ROOT")
-    if env:
-        return env
-    scratch = Path(__file__).resolve().parents[2] / "scratch"
-    if scratch.is_dir():
-        return str(scratch)
-    return DEFAULT_LIBRARY
+    return os.environ.get("O2K_OUTPUT_ROOT") or library
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -97,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--output-root",
         default=None,
-        help="where the edits/ folder is created (default: <repo>/scratch during development)",
+        help="where the edits/ folder is created (default: the library root)",
     )
     p.add_argument("--edits-dirname", default="edits", help="output folder name (default: edits)")
     p.add_argument("--port", type=int, default=0, help="port to bind (default: pick a free one)")
@@ -122,7 +121,7 @@ def main(argv: list[str] | None = None) -> int:
 
     state = AppState(
         library_root=args.library,
-        output_root=args.output_root or _default_output_root(),
+        output_root=args.output_root or _default_output_root(args.library),
         edits_dirname=args.edits_dirname,
     )
     app = create_app(state)

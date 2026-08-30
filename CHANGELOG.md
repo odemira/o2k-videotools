@@ -13,6 +13,18 @@ the footage, not API stability:
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-08-30
+
+### Fixed
+
+- **Renders defaulted to the wrong drive once installed.** `--output-root` fell back to
+  `<repo>/scratch` whenever that directory existed, which was a development guard against
+  writing into the library. An editable install still sees the repo, so a real 40 GB merge
+  would have landed silently on the WSL VM disk instead of `D:`, where the footage lives
+  and where the free space was checked. The default is now the library root, matching the
+  settled decision that outputs go to `<library>/edits/`. Pass `--output-root` or set
+  `O2K_OUTPUT_ROOT` to send renders somewhere disposable while experimenting.
+
 ## [0.1.0] - 2026-08-30
 
 First release. Merges and trims GoPro footage losslessly in a single pass, with a
@@ -58,5 +70,6 @@ Both found by the test suite before any real render, and both would have been si
 - CI runs the portable subset only (73 tests). The media and WSL-bridge tests are
   meaningful solely on the target machine.
 
-[Unreleased]: https://github.com/odemira/o2k-videotools/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/odemira/o2k-videotools/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/odemira/o2k-videotools/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/odemira/o2k-videotools/releases/tag/v0.1.0
