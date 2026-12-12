@@ -1,0 +1,95 @@
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
+
+import pytest
+
+import ff
+import render
+
+WIN_TMP = Path("/mnt/c/Users/Pedro/AppData/Local/Temp")
+HEATS = [{"start": 10.0, "end": 20.5}, {"start": 0.0, "end": 5.0}]
+
+
+def test_render_argv():
+    argv = render.render_argv(HEATS, "libx265", ["-crf", "22"])
+    assert argv[3:13] == ["-ss", "10.0", "-to", "20.5", "-f", "concat", "-safe", "0", "-i", "heat0.txt"]
+    graph = argv[argv.index("-filter_complex") + 1]
+    assert graph == (
+        "[0:v:0][0:a:0][1:v:0][1:a:0]concat=n=2:v=1:a=1[cv][ca];[cv]format=yuv444p[c4];"
+        "[c4][2:v][3:v]remap,format=yuv420p,ass=hud.ass:fontsdir=.[v]"
+    )
+    assert argv[-1] == "out.mp4" and "libx265" in argv
+
+
+def test_out_name():
+    assert render.out_name({"date": "2026-12-06", "track": "Braga", "series": "Gold Cup"}) == "2026-12-06-braga-gold-cup"
+
+
+def test_finish_refuses_to_overwrite(tmp_path):
+    staged = tmp_path / "out.mp4"
+    staged.write_bytes(b"new")
+    out_dir = tmp_path / "o2k"
+    out_dir.mkdir()
+    (out_dir / "race.mp4").write_bytes(b"old")
+    with pytest.raises(SystemExit):
+        render.finish(staged, out_dir, "race")
+    assert (out_dir / "race.mp4").read_bytes() == b"old" and staged.exists()
+
+
+def test_check_sources_rejects_mixed_shapes(tmp_path, monkeypatch):
+    shapes = {"a.mp4": (3840, 2160, "60000/1001"), "b.mp4": (3840, 2160, "30000/1001")}
+    monkeypatch.setattr(render, "video_shape", lambda p: shapes[p.name])
+    with pytest.raises(SystemExit, match="differ"):
+        render.check_sources(tmp_path, [{"files": ["a.mp4"]}, {"files": ["b.mp4"]}])
+
+
+def test_check_sources_rejects_non_hyperview(tmp_path, monkeypatch):
+    monkeypatch.setattr(render, "video_shape", lambda p: (4000, 3000, "30/1"))
+    with pytest.raises(SystemExit, match="16:9"):
+        render.check_sources(tmp_path, [{"files": ["a.mp4"]}])
+
+
+def clip(path, seconds):
+    subprocess.run(
+        [ff.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=d={seconds}:s=640x360:r=30",
+         "-f", "lavfi", "-i", f"sine=d={seconds}", "-c:v", "libx265", "-x265-params", "log-level=error",
+         "-g", "30", "-c:a", "aac", "-shortest", path.name],
+        cwd=path.parent, check=True,
+    )
+
+
+def test_end_to_end_on_synthetic_clips(monkeypatch):
+    """Two heats (one of two chapters) through the real ffmpeg graph, onto a fake card."""
+    if not (render.REPO / "brand" / render.hud.brand()["font_file"]).exists():
+        pytest.skip("the brand font file is not in the repo yet")
+    root = WIN_TMP / f"o2k-test-{uuid.uuid4().hex[:8]}"
+    card, staging = root / "card", root / "staging"
+    dcim = card / "DCIM" / "100GOPRO"
+    dcim.mkdir(parents=True)
+    monkeypatch.setattr(render, "STAGING", staging)
+    try:
+        for name in ("GX010001.MP4", "GX020001.MP4", "GX010002.MP4"):
+            clip(dcim / name, 4)
+        race = {
+            "date": "2026-12-06", "track": "test", "series": "gold",
+            "heat": [
+                {"name": "Manga 1", "files": ["DCIM/100GOPRO/GX010001.MP4", "DCIM/100GOPRO/GX020001.MP4"],
+                 "start": 2.5, "end": 6.5, "start_position": 5, "laps": [3.0, 4.0, 5.0]},
+                {"name": "Manga 2", "files": ["DCIM/100GOPRO/GX010002.MP4"], "start": 1.0, "end": 3.0},
+            ],
+        }
+        render.stage(race, card, render.hud.brand(), out_size=(320, 180))
+        enc, args = render.pick_encoder()
+        subprocess.run(render.render_argv(race["heat"], enc, args), cwd=staging, check=True)
+        dst = render.finish(staging / "out.mp4", card / "o2k", render.out_name(race))
+        assert dst == card / "o2k" / "2026-12-06-test-gold.mp4"
+        assert abs(ff.duration(dst) - 6.0) < 0.1
+        video = next(s for s in ff.probe(dst)["streams"] if s["codec_type"] == "video")
+        assert (video["width"], video["height"], video["codec_name"]) == (320, 180, "hevc")
+        assert sorted(p.name for p in dcim.iterdir()) == ["GX010001.MP4", "GX010002.MP4", "GX020001.MP4"]
+        render.clean()
+        assert not staging.exists()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

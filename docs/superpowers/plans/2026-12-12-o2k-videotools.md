@@ -821,7 +821,7 @@ HEATS = [{"start": 10.0, "end": 20.5}, {"start": 0.0, "end": 5.0}]
 
 def test_render_argv():
     argv = render.render_argv(HEATS, "libx265", ["-crf", "22"])
-    assert argv[3:15] == ["-ss", "10.0", "-to", "20.5", "-f", "concat", "-safe", "0", "-i", "heat0.txt"]
+    assert argv[3:13] == ["-ss", "10.0", "-to", "20.5", "-f", "concat", "-safe", "0", "-i", "heat0.txt"]
     graph = argv[argv.index("-filter_complex") + 1]
     assert graph == (
         "[0:v:0][0:a:0][1:v:0][1:a:0]concat=n=2:v=1:a=1[cv][ca];[cv]format=yuv444p[c4];"
