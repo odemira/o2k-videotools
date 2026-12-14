@@ -11,10 +11,12 @@ from ff import FFMPEG, duration, probe, win
 REPO = Path(__file__).resolve().parent.parent
 STAGING = Path("/mnt/c/Users/Pedro/AppData/Local/Temp/o2k-staging")
 OUT_SIZE = (3840, 2160)
-# Measured on this machine: AMD encoder works, NVENC and QuickSync do not. Quality knobs here.
+# Measured on this machine: AMD encoder works, NVENC and QuickSync do not.
+# 60 Mbps is YouTube's range for 4K60 SDR uploads; constant-quality (qp 22/24) gave
+# ~300 Mbps on real footage, three times the GoPro original.
 ENCODERS = [
-    ("hevc_amf", ["-quality", "quality", "-rc", "cqp", "-qp_i", "22", "-qp_p", "24"]),
-    ("libx265", ["-crf", "22", "-preset", "medium"]),
+    ("hevc_amf", ["-quality", "quality", "-rc", "vbr_peak", "-b:v", "60M", "-maxrate", "80M"]),
+    ("libx265", ["-crf", "24", "-preset", "medium", "-maxrate", "80M", "-bufsize", "160M"]),
 ]
 
 
