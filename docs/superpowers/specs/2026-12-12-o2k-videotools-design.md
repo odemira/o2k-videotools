@@ -120,3 +120,16 @@ Two parts are tested on one real race before the rest is built around them:
 
 Speed, g-force or track-map HUD widgets; YouTube upload; other cameras or lens modes; overtake
 timestamps in the description; any GUI.
+
+## Amendments (2026-12-14, decided by the user on real footage)
+
+- **HUD removed for now.** Laps, positions, GPS and the subtitle overlay are out of the tool
+  while the user reworks the idea. The code is in git history up to commit `d805ff2`.
+- **Distortion:** the fully straight correction was rejected as too cropped. The tool keeps
+  about 138° across with a partial-straighten projection (`STRAIGHTEN_N = 3` in
+  `scripts/lensmap.py`); the HyperView sideways stretch is still fully undone.
+- **Grouping:** recordings that belong together go in one video even when they are separate
+  recordings, typically everything shot on the same day (all runs of a training day). The skill
+  proposes one video per day and the user confirms.
+- **Card access:** the card must be in a card reader. The camera on USB is a media device with
+  no path, and the cards on hand carry no GPS data.

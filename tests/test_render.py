@@ -30,7 +30,7 @@ def test_render_argv_seeks_each_file_directly():
     graph = argv[argv.index("-filter_complex") + 1]
     assert graph == (
         "[0:v:0][0:a:0][1:v:0][1:a:0]concat=n=2:v=1:a=1[cv][ca];[cv]format=yuv444p[c4];"
-        "[c4][2:v][3:v]remap,format=yuv420p,ass=hud.ass:fontsdir=fonts[v]"
+        "[c4][2:v][3:v]remap,format=yuv420p[v]"
     )
     assert argv[-1] == "out.mp4" and "libx265" in argv
 
@@ -124,8 +124,6 @@ def clip(path, seconds):
 
 def test_end_to_end_on_synthetic_clips(monkeypatch):
     """Two heats (one of two chapters) through the real ffmpeg graph, onto a fake card."""
-    if not (render.REPO / "brand" / render.hud.brand()["font_file"]).exists():
-        pytest.skip("the brand font file is not in the repo yet")
     root = WIN_TMP / f"o2k-test-{uuid.uuid4().hex[:8]}"
     card, staging = root / "card", root / "staging"
     dcim = card / "DCIM" / "100GOPRO"
@@ -138,11 +136,12 @@ def test_end_to_end_on_synthetic_clips(monkeypatch):
             "date": "2026-12-06", "track": "test", "series": "gold",
             "heat": [
                 {"name": "Manga 1", "files": ["DCIM/100GOPRO/GX010001.MP4", "DCIM/100GOPRO/GX020001.MP4"],
-                 "start": 2.5, "end": 6.5, "start_position": 5, "laps": [3.0, 4.0, 5.0]},
+                 "start": 2.5, "end": 6.5},
                 {"name": "Manga 2", "files": ["DCIM/100GOPRO/GX010002.MP4"], "start": 1.0, "end": 3.0},
             ],
         }
-        segs = render.stage(race, card, render.hud.brand(), out_size=(320, 180))
+        segs = render.stage(race, card, out_size=(320, 180))
+        assert sorted(p.name for p in staging.iterdir()) == ["xmap.pgm", "ymap.pgm"]
         enc, args = render.pick_encoder()
         subprocess.run(render.render_argv(segs, enc, args), cwd=staging, check=True)
         dst = render.finish(staging / "out.mp4", card / "o2k", render.out_name(race))
@@ -155,3 +154,20 @@ def test_end_to_end_on_synthetic_clips(monkeypatch):
         assert not staging.exists()
     finally:
         shutil.rmtree(root, ignore_errors=True)
+
+
+def test_recordings_are_grouped_by_day_then_recording_with_chapters_in_order(tmp_path):
+    """A training day is several recordings; the user wants them offered as one video."""
+    import os
+    d = tmp_path / "DCIM" / "100GOPRO"
+    d.mkdir(parents=True)
+    day1, day2 = 1761912000, 1763121600  # 2025-10-31 12:00 UTC, 2025-11-14 12:00 UTC
+    for name, when in (("GX020160.MP4", day1 + 600), ("GX010160.MP4", day1), ("GX010161.MP4", day1 + 3600),
+                       ("GX010182.MP4", day2), ("GL010182.LRV", day2), ("GX010182.THM", day2), ("notes.MP4", day2)):
+        (d / name).touch()
+        os.utime(d / name, (when, when))
+    assert render.recordings(tmp_path) == {
+        "2025-10-31": {"0160": ["DCIM/100GOPRO/GX010160.MP4", "DCIM/100GOPRO/GX020160.MP4"],
+                       "0161": ["DCIM/100GOPRO/GX010161.MP4"]},
+        "2025-11-14": {"0182": ["DCIM/100GOPRO/GX010182.MP4"]},
+    }

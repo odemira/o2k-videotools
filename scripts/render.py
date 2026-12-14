@@ -1,14 +1,15 @@
 """Everything that runs ffmpeg on footage: contact sheets, the render, the copy to the card."""
 import argparse
+import re
 import shutil
 import subprocess
+from datetime import datetime
 from pathlib import Path
 
-import hud
 import lensmap
+import race as racefile
 from ff import FFMPEG, duration, probe, win
 
-REPO = Path(__file__).resolve().parent.parent
 STAGING = Path("/mnt/c/Users/Pedro/AppData/Local/Temp/o2k-staging")
 OUT_SIZE = (3840, 2160)
 # Measured on this machine: AMD encoder works, NVENC and QuickSync do not.
@@ -75,7 +76,7 @@ def render_argv(segs, encoder, enc_args, out="out.mp4") -> list:
     pads = "".join(f"[{i}:v:0][{i}:a:0]" for i in range(n))
     graph = (
         f"{pads}concat=n={n}:v=1:a=1[cv][ca];[cv]format=yuv444p[c4];"
-        f"[c4][{n}:v][{n + 1}:v]remap,format=yuv420p,ass=hud.ass:fontsdir=fonts[v]"
+        f"[c4][{n}:v][{n + 1}:v]remap,format=yuv420p[v]"
     )
     return argv + [
         "-filter_complex", graph, "-map", "[v]", "-map", "[ca]",
@@ -93,7 +94,7 @@ def check_cuts(card, heats):
                              f"its recording of {total:.1f} s")
 
 
-def stage(race, card, brand, out_size=OUT_SIZE, final=True):
+def stage(race, card, out_size=OUT_SIZE, final=True):
     """Check the sources and the card, write what the render reads into STAGING, return its segments."""
     heats = race["heat"]
     sw, sh = check_sources(card, heats)
@@ -109,9 +110,6 @@ def stage(race, card, brand, out_size=OUT_SIZE, final=True):
         raise SystemExit(f"the card needs about {need / 1e9:.1f} GB free for the output")
     STAGING.mkdir(parents=True, exist_ok=True)
     lensmap.write_maps(*out_size, sw, sh, STAGING / "xmap.pgm", STAGING / "ymap.pgm")
-    (STAGING / "hud.ass").write_text(hud.ass(race, brand), encoding="utf-8")
-    (STAGING / "fonts").mkdir(exist_ok=True)  # its own folder: libass tries to load every file in fontsdir
-    shutil.copy(REPO / "brand" / brand["font_file"], STAGING / "fonts")
     return [(win(p), ss, to) for h in heats for p, ss, to in segments(card, h["files"], h["start"], h["end"])]
 
 
@@ -139,6 +137,22 @@ def finish(staged, out_dir, name) -> Path:
 
 def clean():
     shutil.rmtree(STAGING, ignore_errors=True)
+
+
+def recordings(card) -> dict:
+    """{day: {recording number: [chapter files in order, relative to the card]}}.
+
+    The day is the file's date on the card (the camera's clock). GoPro names are
+    GX + 2-digit chapter + 4-digit recording number.
+    """
+    out = {}
+    for f in sorted(card.glob("DCIM/*/G[HX]*.MP4")):
+        m = re.fullmatch(r"G[HX](\d{2})(\d{4})\.MP4", f.name)
+        if m:
+            day = datetime.fromtimestamp(f.stat().st_mtime).strftime("%Y-%m-%d")
+            out.setdefault(day, {}).setdefault(m.group(2), []).append((m.group(1), str(f.relative_to(card))))
+    return {day: {rec: [name for _, name in sorted(chs)] for rec, chs in sorted(recs.items())}
+            for day, recs in sorted(out.items())}
 
 
 def proxy(path) -> Path:
@@ -179,21 +193,28 @@ if __name__ == "__main__":
         p.add_argument("race")
     sub.choices["render"].add_argument("--preview", type=float)
     sub.add_parser("clean")
+    sub.add_parser("list").add_argument("--card", type=Path, required=True)
     a = ap.parse_args()
 
     if a.cmd == "clean":
         clean()
+    elif a.cmd == "list":
+        for day, recs in recordings(a.card).items():
+            print(day)
+            for rec, files in recs.items():
+                secs = int(sum(duration(a.card / f) for f in files))
+                print(f"  {rec}  {secs // 60:3d}:{secs % 60:02d}  {' '.join(files)}")
     elif a.cmd == "sheets":
         sheets(a.card, a.files, a.start, a.end, a.fps, a.prefix)
     elif a.cmd == "finish":
-        print(finish(STAGING / "out.mp4", a.card / "o2k", out_name(hud.load(a.race))))
+        print(finish(STAGING / "out.mp4", a.card / "o2k", out_name(racefile.load(a.race))))
     else:
-        race = hud.load(a.race)
+        race = racefile.load(a.race)
         if a.preview is not None:
             race["heat"] = [dict(race["heat"][0], start=a.preview, end=a.preview + 20)]
         out = "out.mp4" if a.preview is None else "preview.mp4"  # finish only ever copies out.mp4
         try:
-            segs = stage(race, a.card, hud.brand(), final=a.preview is None)
+            segs = stage(race, a.card, final=a.preview is None)
             enc, args = pick_encoder()
             subprocess.run(render_argv(segs, enc, args, out), cwd=STAGING, check=True)
         except BaseException:
