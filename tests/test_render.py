@@ -44,6 +44,46 @@ def test_sheets_read_the_cameras_small_proxy_when_it_is_there(tmp_path):
     assert render.proxy(tmp_path / "GX020163.MP4") == tmp_path / "GX020163.MP4"
 
 
+def test_finish_leaves_nothing_behind_when_the_copy_cannot_be_verified(tmp_path, monkeypatch):
+    """A truncated <name>.mp4 left on the card would block the retry and pass for the video."""
+    (tmp_path / "DCIM").mkdir()
+    staged = tmp_path / "out.mp4"
+    staged.write_bytes(b"render")
+
+    def broken(path):
+        raise subprocess.CalledProcessError(1, "ffprobe")
+
+    monkeypatch.setattr(render, "duration", broken)
+    with pytest.raises(subprocess.CalledProcessError):
+        render.finish(staged, tmp_path / "o2k", "race")
+    assert list((tmp_path / "o2k").iterdir()) == [] and staged.exists()
+
+
+def test_finish_refuses_a_folder_that_is_not_the_card(tmp_path):
+    """/mnt/e can be an empty leftover folder when the card is not mounted."""
+    staged = tmp_path / "out.mp4"
+    staged.write_bytes(b"render")
+    with pytest.raises(SystemExit, match="DCIM"):
+        render.finish(staged, tmp_path / "o2k", "race")
+    assert not (tmp_path / "o2k").exists()
+
+
+def test_cuts_must_lie_inside_the_recording(tmp_path, monkeypatch):
+    """An end past the footage shifted every later heat's HUD and chapter time."""
+    monkeypatch.setattr(render, "duration", lambda p: 100.0)
+    ok = {"name": "ok", "files": ["a.mp4", "b.mp4"], "start": 50.0, "end": 200.0}
+    render.check_cuts(tmp_path, [ok])
+    for start, end in ((50.0, 300.0), (250.0, 260.0), (-1.0, 20.0)):
+        with pytest.raises(SystemExit, match="Manga 1"):
+            render.check_cuts(tmp_path, [ok, dict(ok, name="Manga 1", start=start, end=end)])
+
+
+def test_a_preview_never_takes_the_final_renders_name():
+    """finish copies out.mp4; a preview written there would land on the card as the video."""
+    argv = render.render_argv([("E:/a.MP4", 0.0, 20.0)], "libx265", [], out="preview.mp4")
+    assert argv[-1] == "preview.mp4"
+
+
 def test_out_name():
     assert render.out_name({"date": "2026-12-06", "track": "Braga", "series": "Gold Cup"}) == "2026-12-06-braga-gold-cup"
 
@@ -51,6 +91,7 @@ def test_out_name():
 def test_finish_refuses_to_overwrite(tmp_path):
     staged = tmp_path / "out.mp4"
     staged.write_bytes(b"new")
+    (tmp_path / "DCIM").mkdir()
     out_dir = tmp_path / "o2k"
     out_dir.mkdir()
     (out_dir / "race.mp4").write_bytes(b"old")

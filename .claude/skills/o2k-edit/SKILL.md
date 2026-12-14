@@ -112,7 +112,8 @@ First time on a new track or after changing `scripts/lensmap.py`, show a preview
 python3 scripts/render.py render --card CARD races/2026-12-06-braga.toml --preview 600
 ```
 
-Tell the user the Windows path of the preview (`C:\Users\Pedro\AppData\Local\Temp\o2k-staging\out.mp4`).
+`--preview N` renders 20 seconds of the first heat only, starting N seconds into its recording.
+Tell the user the Windows path of the preview (`C:\Users\Pedro\AppData\Local\Temp\o2k-staging\preview.mp4`).
 
 Then the real render, in the background, reporting progress now and then:
 
@@ -128,6 +129,9 @@ python3 scripts/render.py finish --card CARD races/2026-12-06-braga.toml
 exists, tell the user, let them fix it, and run `finish` again. The staged render is still there.
 
 ## 7. Thumbnail
+
+If `canva_thumb_template` in `brand/brand.toml` is empty, skip this step and tell the user the
+thumbnail template does not exist yet.
 
 Ask the user for a photo. In Canva: copy the design whose id is `canva_thumb_template` in
 `brand/brand.toml`, upload the photo and put it in the photo frame, set the title text to the
@@ -158,3 +162,7 @@ commit the race file and any new track file, and tell the user the three files o
 
 Stop. Do not touch `DCIM/`. Report the command's message in plain words. The race file keeps the
 answers so far, so a retry starts at the step that failed. Run step 9 before ending.
+
+One exception: when `finish` fails, do NOT clean. The staged render took hours. Tell the user
+what `finish` said, wait for them to fix it (free space, remount the card), and run `finish`
+again. Clean only after `finish` succeeds or the user says to give up on this render.

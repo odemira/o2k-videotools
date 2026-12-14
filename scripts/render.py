@@ -65,7 +65,7 @@ def out_name(race) -> str:
     return f"{race['date']}-{race['track']}-{race['series']}".lower().replace(" ", "-")
 
 
-def render_argv(segs, encoder, enc_args) -> list:
+def render_argv(segs, encoder, enc_args, out="out.mp4") -> list:
     """segs: (windows_path, ss, to). Run with cwd=STAGING: other files named here are relative to it."""
     argv = [FFMPEG, "-hide_banner", "-y"]
     for path, ss, to in segs:
@@ -80,16 +80,26 @@ def render_argv(segs, encoder, enc_args) -> list:
     return argv + [
         "-filter_complex", graph, "-map", "[v]", "-map", "[ca]",
         "-c:v", encoder, *enc_args, "-tag:v", "hvc1",
-        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", "out.mp4",
+        "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", out,
     ]
 
 
-def stage(race, card, brand, out_size=OUT_SIZE):
+def check_cuts(card, heats):
+    """Every heat's start..end must lie inside its recording: the HUD and chapters trust them."""
+    for h in heats:
+        total = sum(duration(card / f) for f in h["files"])
+        if not 0 <= h["start"] < h["end"] <= total + 0.05:
+            raise SystemExit(f"heat {h['name']!r}: start {h['start']} / end {h['end']} do not fit "
+                             f"its recording of {total:.1f} s")
+
+
+def stage(race, card, brand, out_size=OUT_SIZE, final=True):
     """Check the sources and the card, write what the render reads into STAGING, return its segments."""
     heats = race["heat"]
     sw, sh = check_sources(card, heats)
+    check_cuts(card, heats)
     dst = card / "o2k" / f"{out_name(race)}.mp4"
-    if dst.exists():
+    if final and dst.exists():
         raise SystemExit(f"{dst} already exists; rename or remove it yourself first")
     files = [card / f for h in heats for f in h["files"]]
     kept = sum(h["end"] - h["start"] for h in heats)
@@ -108,16 +118,22 @@ def stage(race, card, brand, out_size=OUT_SIZE):
 def finish(staged, out_dir, name) -> Path:
     """Copy the staged video to the card and verify it. Never overwrites."""
     dst = out_dir / f"{name}.mp4"
+    if not (out_dir.parent / "DCIM").is_dir():
+        raise SystemExit(f"{out_dir.parent} has no DCIM folder; is the card mounted?")
     if dst.exists():
         raise SystemExit(f"{dst} already exists; not overwriting")
     out_dir.mkdir(exist_ok=True)
     size = staged.stat().st_size
     if shutil.disk_usage(out_dir).free < size:
         raise SystemExit(f"the card needs {size / 1e9:.1f} GB free; free some space and run finish again")
-    shutil.copyfile(staged, dst)
-    if dst.stat().st_size != size or abs(duration(dst) - duration(staged)) > 0.1:
-        dst.unlink()
-        raise SystemExit("the copy on the card does not match the render; removed it. Run finish again")
+    part = out_dir / f"{name}.part.mp4"  # the final name appears only once the copy is verified
+    try:
+        shutil.copyfile(staged, part)
+        if part.stat().st_size != size or abs(duration(part) - duration(staged)) > 0.1:
+            raise SystemExit("the copy on the card does not match the render. Run finish again")
+        part.rename(dst)
+    finally:
+        part.unlink(missing_ok=True)
     return dst
 
 
@@ -175,11 +191,12 @@ if __name__ == "__main__":
         race = hud.load(a.race)
         if a.preview is not None:
             race["heat"] = [dict(race["heat"][0], start=a.preview, end=a.preview + 20)]
+        out = "out.mp4" if a.preview is None else "preview.mp4"  # finish only ever copies out.mp4
         try:
-            segs = stage(race, a.card, hud.brand())
+            segs = stage(race, a.card, hud.brand(), final=a.preview is None)
             enc, args = pick_encoder()
-            subprocess.run(render_argv(segs, enc, args), cwd=STAGING, check=True)
+            subprocess.run(render_argv(segs, enc, args, out), cwd=STAGING, check=True)
         except BaseException:
             clean()
             raise
-        print(STAGING / "out.mp4")
+        print(STAGING / out)
