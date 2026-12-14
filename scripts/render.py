@@ -27,8 +27,20 @@ def pick_encoder():
     raise SystemExit("no working HEVC encoder")
 
 
-def concat_list(card, files) -> str:
-    return "ffconcat version 1.0\n" + "".join(f"file '{win(card / f)}'\n" for f in files)
+def segments(card, files, start, end) -> list:
+    """(path, ss, to) for each chapter that the cut start..end of the joined recording touches.
+
+    Each file is seeked on its own: -ss on a concat list decodes from the very start
+    (measured: 162 s to reach 120 s, against 2.8 s for a direct seek).
+    """
+    out, base = [], 0.0
+    for f in files:
+        d = duration(card / f)
+        a, b = max(start - base, 0.0), min(end - base, d)
+        if a < b:
+            out.append((card / f, a, b))
+        base += d
+    return out
 
 
 def video_shape(path):
@@ -51,17 +63,17 @@ def out_name(race) -> str:
     return f"{race['date']}-{race['track']}-{race['series']}".lower().replace(" ", "-")
 
 
-def render_argv(heats, encoder, enc_args) -> list:
-    """Run with cwd=STAGING: every file named here is relative to it."""
+def render_argv(segs, encoder, enc_args) -> list:
+    """segs: (windows_path, ss, to). Run with cwd=STAGING: other files named here are relative to it."""
     argv = [FFMPEG, "-hide_banner", "-y"]
-    for i, h in enumerate(heats):
-        argv += ["-ss", str(h["start"]), "-to", str(h["end"]), "-f", "concat", "-safe", "0", "-i", f"heat{i}.txt"]
-    n = len(heats)
+    for path, ss, to in segs:
+        argv += ["-hwaccel", "d3d11va", "-ss", str(ss), "-to", str(to), "-i", str(path)]
+    n = len(segs)
     argv += ["-i", "xmap.pgm", "-i", "ymap.pgm"]
     pads = "".join(f"[{i}:v:0][{i}:a:0]" for i in range(n))
     graph = (
         f"{pads}concat=n={n}:v=1:a=1[cv][ca];[cv]format=yuv444p[c4];"
-        f"[c4][{n}:v][{n + 1}:v]remap,format=yuv420p,ass=hud.ass:fontsdir=.[v]"
+        f"[c4][{n}:v][{n + 1}:v]remap,format=yuv420p,ass=hud.ass:fontsdir=fonts[v]"
     )
     return argv + [
         "-filter_complex", graph, "-map", "[v]", "-map", "[ca]",
@@ -71,7 +83,7 @@ def render_argv(heats, encoder, enc_args) -> list:
 
 
 def stage(race, card, brand, out_size=OUT_SIZE):
-    """Check the sources and the card, then write every file the render reads into STAGING."""
+    """Check the sources and the card, write what the render reads into STAGING, return its segments."""
     heats = race["heat"]
     sw, sh = check_sources(card, heats)
     dst = card / "o2k" / f"{out_name(race)}.mp4"
@@ -84,11 +96,11 @@ def stage(race, card, brand, out_size=OUT_SIZE):
     if shutil.disk_usage(card).free < need:
         raise SystemExit(f"the card needs about {need / 1e9:.1f} GB free for the output")
     STAGING.mkdir(parents=True, exist_ok=True)
-    for i, h in enumerate(heats):
-        (STAGING / f"heat{i}.txt").write_text(concat_list(card, h["files"]))
     lensmap.write_maps(*out_size, sw, sh, STAGING / "xmap.pgm", STAGING / "ymap.pgm")
     (STAGING / "hud.ass").write_text(hud.ass(race, brand), encoding="utf-8")
-    shutil.copy(REPO / "brand" / brand["font_file"], STAGING)
+    (STAGING / "fonts").mkdir(exist_ok=True)  # its own folder: libass tries to load every file in fontsdir
+    shutil.copy(REPO / "brand" / brand["font_file"], STAGING / "fonts")
+    return [(win(p), ss, to) for h in heats for p, ss, to in segments(card, h["files"], h["start"], h["end"])]
 
 
 def finish(staged, out_dir, name) -> Path:
@@ -111,21 +123,26 @@ def clean():
     shutil.rmtree(STAGING, ignore_errors=True)
 
 
+def proxy(path) -> Path:
+    """The camera's low-res copy of a clip (GX010163.MP4 -> GL010163.LRV) if it is on the card."""
+    lrv = path.with_name("GL" + path.name[2:]).with_suffix(".LRV")
+    return lrv if lrv.exists() else path
+
+
 def sheets(card, files, start, end, fps, prefix):
     (STAGING / "sheets").mkdir(parents=True, exist_ok=True)
-    (STAGING / "sheets.txt").write_text(concat_list(card, files))
+    total = sum(duration(card / f) for f in files)
+    start, end = start or 0.0, total if end is None else end
+    segs = segments(card, files, start, end)
     argv = [FFMPEG, "-v", "error", "-y"]
-    if fps <= 1:
-        argv += ["-skip_frame", "nokey"]  # decode keyframes only: minutes become seconds
-    if start is not None:
-        argv += ["-ss", str(start)]
-    if end is not None:
-        argv += ["-to", str(end)]
-    argv += ["-f", "concat", "-safe", "0", "-i", "sheets.txt",
-             "-vf", f"fps={fps},scale=480:-2,tile=6x5", "-q:v", "4", f"sheets/{prefix}_%03d.jpg"]
+    for path, ss, to in segs:
+        argv += ["-ss", str(ss), "-to", str(to), "-i", win(proxy(path))]
+    pads = "".join(f"[{i}:v:0]" for i in range(len(segs)))
+    argv += ["-filter_complex", f"{pads}concat=n={len(segs)}:v=1:a=0,fps={fps},scale=480:-2,tile=6x5",
+             "-q:v", "4", f"sheets/{prefix}_%03d.jpg"]
     subprocess.run(argv, cwd=STAGING, check=True)
     print(f"{STAGING}/sheets/{prefix}_NNN.jpg: sheet N, cell k (left to right, top to bottom, both from 1) "
-          f"is at {start or 0} + ((N-1)*30 + k-1) / {fps} seconds")
+          f"is at {start} + ((N-1)*30 + k-1) / {fps} seconds")
 
 
 if __name__ == "__main__":
@@ -157,9 +174,9 @@ if __name__ == "__main__":
         if a.preview is not None:
             race["heat"] = [dict(race["heat"][0], start=a.preview, end=a.preview + 20)]
         try:
-            stage(race, a.card, hud.brand())
+            segs = stage(race, a.card, hud.brand())
             enc, args = pick_encoder()
-            subprocess.run(render_argv(race["heat"], enc, args), cwd=STAGING, check=True)
+            subprocess.run(render_argv(segs, enc, args), cwd=STAGING, check=True)
         except BaseException:
             clean()
             raise

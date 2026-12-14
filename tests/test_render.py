@@ -12,15 +12,36 @@ WIN_TMP = Path("/mnt/c/Users/Pedro/AppData/Local/Temp")
 HEATS = [{"start": 10.0, "end": 20.5}, {"start": 0.0, "end": 5.0}]
 
 
-def test_render_argv():
-    argv = render.render_argv(HEATS, "libx265", ["-crf", "22"])
-    assert argv[3:13] == ["-ss", "10.0", "-to", "20.5", "-f", "concat", "-safe", "0", "-i", "heat0.txt"]
+def test_segments_pick_the_chapters_a_cut_touches(tmp_path, monkeypatch):
+    lengths = {"a.mp4": 100.0, "b.mp4": 100.0, "c.mp4": 50.0}
+    monkeypatch.setattr(render, "duration", lambda p: lengths[p.name])
+    files = ["a.mp4", "b.mp4", "c.mp4"]
+    assert render.segments(tmp_path, files, 150.0, 220.0) == [(tmp_path / "b.mp4", 50.0, 100.0), (tmp_path / "c.mp4", 0.0, 20.0)]
+    assert render.segments(tmp_path, files, 10.0, 20.0) == [(tmp_path / "a.mp4", 10.0, 20.0)]
+    assert render.segments(tmp_path, files, 100.0, 200.0) == [(tmp_path / "b.mp4", 0.0, 100.0)]
+
+
+def test_render_argv_seeks_each_file_directly():
+    """-ss on a concat list decodes from the start (162 s to reach 120 s on real footage)."""
+    argv = render.render_argv([("E:/a.MP4", 10.0, 20.5), ("E:/b.MP4", 0.0, 5.0)], "libx265", ["-crf", "22"])
+    assert "concat" not in argv[:argv.index("-filter_complex")]
+    i = argv.index("-ss")
+    assert argv[i:i + 6] == ["-ss", "10.0", "-to", "20.5", "-i", "E:/a.MP4"] and argv[i - 2:i] == ["-hwaccel", "d3d11va"]
     graph = argv[argv.index("-filter_complex") + 1]
     assert graph == (
         "[0:v:0][0:a:0][1:v:0][1:a:0]concat=n=2:v=1:a=1[cv][ca];[cv]format=yuv444p[c4];"
-        "[c4][2:v][3:v]remap,format=yuv420p,ass=hud.ass:fontsdir=.[v]"
+        "[c4][2:v][3:v]remap,format=yuv420p,ass=hud.ass:fontsdir=fonts[v]"
     )
     assert argv[-1] == "out.mp4" and "libx265" in argv
+
+
+def test_sheets_read_the_cameras_small_proxy_when_it_is_there(tmp_path):
+    """Sheets of a 188 s 4K clip took 203 s; from its GL*.LRV proxy, 15 s."""
+    (tmp_path / "GX010163.MP4").touch()
+    (tmp_path / "GX020163.MP4").touch()
+    (tmp_path / "GL010163.LRV").touch()
+    assert render.proxy(tmp_path / "GX010163.MP4") == tmp_path / "GL010163.LRV"
+    assert render.proxy(tmp_path / "GX020163.MP4") == tmp_path / "GX020163.MP4"
 
 
 def test_out_name():
@@ -80,9 +101,9 @@ def test_end_to_end_on_synthetic_clips(monkeypatch):
                 {"name": "Manga 2", "files": ["DCIM/100GOPRO/GX010002.MP4"], "start": 1.0, "end": 3.0},
             ],
         }
-        render.stage(race, card, render.hud.brand(), out_size=(320, 180))
+        segs = render.stage(race, card, render.hud.brand(), out_size=(320, 180))
         enc, args = render.pick_encoder()
-        subprocess.run(render.render_argv(race["heat"], enc, args), cwd=staging, check=True)
+        subprocess.run(render.render_argv(segs, enc, args), cwd=staging, check=True)
         dst = render.finish(staging / "out.mp4", card / "o2k", render.out_name(race))
         assert dst == card / "o2k" / "2026-12-06-test-gold.mp4"
         assert abs(ff.duration(dst) - 6.0) < 0.1
