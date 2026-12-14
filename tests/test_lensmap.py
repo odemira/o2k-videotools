@@ -30,3 +30,9 @@ def test_write_maps(tmp_path):
         assert data.startswith(header) and len(data) == len(header) + OW * OH * 2
     x = (tmp_path / "x.pgm").read_bytes()[len(header):]
     assert int.from_bytes(x[:2], "big") < int.from_bytes(x[-2:], "big")
+
+
+def test_default_keeps_nearly_the_whole_width():
+    """The user rejected the fully straight view as too cropped (it used 65% of the width)."""
+    left, _ = lensmap.source_xy(0, 17.5, OW, OH, SW, SH)
+    assert left < 0.03 * SW
