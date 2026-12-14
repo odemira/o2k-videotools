@@ -1,267 +1,173 @@
-"""Assembling the render request and the ffmpeg command line.
-
-Every flag in the canonical command is there because something measurably broke without
-it, or measurably broke with it.  The two that are load-bearing *together*:
-
-* ``-map 0:0 -map 0:1 -map 0:<gpmd>`` and **never** ``-map 0 -copy_unknown`` -- the
-  ``tmcd`` track cannot be muxed at all (``codec none``);
-* ``-avoid_negative_ts make_zero``, which is safe **only** because ``tmcd`` is unmapped:
-  the input ``tmcd`` carries a packet at -3.34 s and ``make_zero`` would shift the whole
-  output to accommodate it.
-"""
-
-from __future__ import annotations
+import shutil
+import subprocess
+import uuid
+from pathlib import Path
 
 import pytest
-from support import winpath
 
-from o2k.keyframes import KeyframeIndex
-from o2k.render import (
-    PARTIAL_RE,
-    RenderError,
-    RenderOptions,
-    build_argv,
-    keyframe_snapper,
-    new_job_id,
-    partial_name,
-    prepare,
-    write_unit_script,
-)
-from o2k.timeline import build_plan, members_from_media
-from o2k.winexec import WinPath
+import ff
+import render
 
-pytestmark = pytest.mark.requires_wsl
+WIN_TMP = Path("/mnt/c/Users/Pedro/AppData/Local/Temp")
+HEATS = [{"start": 10.0, "end": 20.5}, {"start": 0.0, "end": 5.0}]
 
 
-@pytest.fixture(scope="module")
-def kf(ffprobe_bin):
-    """A real keyframe index with the on-disk cache disabled: cold, but tiny files."""
-    return KeyframeIndex(cache=None)
+def test_segments_pick_the_chapters_a_cut_touches(tmp_path, monkeypatch):
+    lengths = {"a.mp4": 100.0, "b.mp4": 100.0, "c.mp4": 50.0}
+    monkeypatch.setattr(render, "duration", lambda p: lengths[p.name])
+    files = ["a.mp4", "b.mp4", "c.mp4"]
+    assert render.segments(tmp_path, files, 150.0, 220.0) == [(tmp_path / "b.mp4", 50.0, 100.0), (tmp_path / "c.mp4", 0.0, 20.0)]
+    assert render.segments(tmp_path, files, 10.0, 20.0) == [(tmp_path / "a.mp4", 10.0, 20.0)]
+    assert render.segments(tmp_path, files, 100.0, 200.0) == [(tmp_path / "b.mp4", 0.0, 100.0)]
 
 
-@pytest.fixture
-def infos(media):
-    from o2k.probe import probe_many
-
-    return probe_many(media.chapters)
-
-
-def argv_of(request, unit_index: int = 0):
-    from o2k.render import argv_for_unit
-
-    unit = request.units[unit_index]
-    return argv_for_unit(request, unit, winpath("job.ffconcat"), unit.output)
-
-
-# --------------------------------------------------------------------------------------
-# the command line
-# --------------------------------------------------------------------------------------
-
-
-def test_the_canonical_command_maps_explicitly_and_copies():
-    argv = build_argv(
-        winpath("job.ffconcat"),
-        ("-map", "0:0", "-map", "0:1", "-map", "0:3"),
-        winpath("out.mp4"),
-        tag_hvc1=True,
-        creation_time="2025-11-04T10:34:57.000000Z",
+def test_render_argv_seeks_each_file_directly():
+    """-ss on a concat list decodes from the start (162 s to reach 120 s on real footage)."""
+    argv = render.render_argv([("E:/a.MP4", 10.0, 20.5), ("E:/b.MP4", 0.0, 5.0)], "libx265", ["-crf", "22"])
+    assert "concat" not in argv[:argv.index("-filter_complex")]
+    i = argv.index("-ss")
+    assert argv[i:i + 6] == ["-ss", "10.0", "-to", "20.5", "-i", "E:/a.MP4"] and argv[i - 2:i] == ["-hwaccel", "d3d11va"]
+    graph = argv[argv.index("-filter_complex") + 1]
+    assert graph == (
+        "[0:v:0][0:a:0][1:v:0][1:a:0]concat=n=2:v=1:a=1[cv][ca];[cv]format=yuv444p[c4];"
+        "[c4][2:v][3:v]remap,format=yuv420p[v]"
     )
-    joined = " ".join(argv)
-
-    assert "-f concat -safe 0 -i D:\\media\\job.ffconcat" in joined
-    assert "-map 0:0 -map 0:1 -map 0:3 -c copy" in joined
-    assert "-tag:v hvc1" in joined
-    assert "-avoid_negative_ts make_zero" in joined
-    assert "-movflags +use_metadata_tags" in joined
-    assert "-metadata creation_time=2025-11-04T10:34:57.000000Z" in joined
-    assert joined.endswith("-f mp4 D:\\media\\out.mp4")
+    assert argv[-1] == "out.mp4" and "libx265" in argv
 
 
-def test_copy_unknown_is_never_emitted():
-    """Invariant #1: ``-map 0 -c copy -copy_unknown`` fails outright on this footage, and
-    keeping ``-copy_unknown`` around invites a later simplification back to ``-map 0``."""
-    argv = build_argv(
-        winpath("job.ffconcat"), ("-map", "0:0"), winpath("out.mp4"), tag_hvc1=False
-    )
-    assert "-copy_unknown" not in argv
-    maps = [argv[i + 1] for i, a in enumerate(argv) if a == "-map"]
-    assert maps and all(":" in m for m in maps), f"a bare `-map 0` would fail outright: {maps}"
+def test_sheets_read_the_cameras_small_proxy_when_it_is_there(tmp_path):
+    """Sheets of a 188 s 4K clip took 203 s; from its GL*.LRV proxy, 15 s."""
+    (tmp_path / "GX010163.MP4").touch()
+    (tmp_path / "GX020163.MP4").touch()
+    (tmp_path / "GL010163.LRV").touch()
+    assert render.proxy(tmp_path / "GX010163.MP4") == tmp_path / "GL010163.LRV"
+    assert render.proxy(tmp_path / "GX020163.MP4") == tmp_path / "GX020163.MP4"
 
 
-def test_genpts_is_never_emitted():
-    """Invariant #6: timestamps across a chapter seam are already bit-exactly continuous;
-    ``+genpts`` would synthesise timestamps over correct ones."""
-    argv = build_argv(winpath("j.ffconcat"), ("-map", "0:0"), winpath("o.mp4"), tag_hvc1=False)
-    assert "genpts" not in " ".join(argv)
+def test_finish_leaves_nothing_behind_when_the_copy_cannot_be_verified(tmp_path, monkeypatch):
+    """A truncated <name>.mp4 left on the card would block the retry and pass for the video."""
+    (tmp_path / "DCIM").mkdir()
+    staged = tmp_path / "out.mp4"
+    staged.write_bytes(b"render")
+
+    def broken(path):
+        raise subprocess.CalledProcessError(1, "ffprobe")
+
+    monkeypatch.setattr(render, "duration", broken)
+    with pytest.raises(subprocess.CalledProcessError):
+        render.finish(staged, tmp_path / "o2k", "race")
+    assert list((tmp_path / "o2k").iterdir()) == [] and staged.exists()
 
 
-def test_faststart_is_off_by_default_and_opt_in():
-    """A real second pass: roughly +12 minutes on a 43 GB output, for progressive HTTP
-    streaming that nothing in this workflow needs."""
-    off = build_argv(winpath("j.ffconcat"), ("-map", "0:0"), winpath("o.mp4"), tag_hvc1=False)
-    on = build_argv(
-        winpath("j.ffconcat"), ("-map", "0:0"), winpath("o.mp4"), tag_hvc1=False, faststart=True
-    )
-    assert "+faststart" not in " ".join(off)
-    assert "-movflags +use_metadata_tags+faststart" in " ".join(on)
-    assert "frag_keyframe" not in " ".join(on), "fragmented MP4 breaks GPMF parsers"
+def test_finish_refuses_a_folder_that_is_not_the_card(tmp_path):
+    """/mnt/e can be an empty leftover folder when the card is not mounted."""
+    staged = tmp_path / "out.mp4"
+    staged.write_bytes(b"render")
+    with pytest.raises(SystemExit, match="DCIM"):
+        render.finish(staged, tmp_path / "o2k", "race")
+    assert not (tmp_path / "o2k").exists()
 
 
-def test_hvc1_tagging_follows_the_actual_codec():
-    """Tagging an H.264 stream ``hvc1`` is a lie the demuxer at the other end has to
-    unpick."""
-    h264 = build_argv(winpath("j.ffconcat"), ("-map", "0:0"), winpath("o.mp4"), tag_hvc1=False)
-    assert "-tag:v" not in h264
+def test_cuts_must_lie_inside_the_recording(tmp_path, monkeypatch):
+    """An end past the footage shifted every later heat's HUD and chapter time."""
+    monkeypatch.setattr(render, "duration", lambda p: 100.0)
+    ok = {"name": "ok", "files": ["a.mp4", "b.mp4"], "start": 50.0, "end": 200.0}
+    render.check_cuts(tmp_path, [ok])
+    for start, end in ((50.0, 300.0), (250.0, 260.0), (-1.0, 20.0)):
+        with pytest.raises(SystemExit, match="Manga 1"):
+            render.check_cuts(tmp_path, [ok, dict(ok, name="Manga 1", start=start, end=end)])
 
 
-def test_rendering_without_an_explicit_map_is_refused():
-    with pytest.raises(RenderError) as exc:
-        build_argv(winpath("j.ffconcat"), (), winpath("o.mp4"), tag_hvc1=False)
-    assert "Could not find tag for codec none" in str(exc.value)
-    assert "tmcd track cannot be muxed" in str(exc.value)
+def test_a_preview_never_takes_the_final_renders_name():
+    """finish copies out.mp4; a preview written there would land on the card as the video."""
+    argv = render.render_argv([("E:/a.MP4", 0.0, 20.0)], "libx265", [], out="preview.mp4")
+    assert argv[-1] == "preview.mp4"
 
 
-def test_progress_goes_to_stdout_and_the_human_stats_are_silenced():
-    """``-nostats`` keeps stderr carrying only real diagnostics, which is what the stderr
-    drain reports back on a failure."""
-    argv = build_argv(winpath("j.ffconcat"), ("-map", "0:0"), winpath("o.mp4"), tag_hvc1=False)
-    assert "-progress" in argv and argv[argv.index("-progress") + 1] == "pipe:1"
-    assert "-nostats" in argv
+def test_out_name():
+    assert render.out_name({"date": "2026-12-06", "track": "Braga", "series": "Gold Cup"}) == "2026-12-06-braga-gold-cup"
 
 
-def test_argv_is_a_list_and_paths_are_the_windows_representation():
-    """Never ``shell=True``: real filenames contain spaces, U+FF5C and emoji."""
-    script = winpath("SWS Sprints ｜ 🚜.ffconcat")
-    argv = build_argv(script, ("-map", "0:0"), winpath("o.mp4"), tag_hvc1=False)
-    assert isinstance(argv, list)
-    assert script.win in argv
-    assert all("/" not in a or not a.startswith("D:") for a in argv)
+def test_finish_refuses_to_overwrite(tmp_path):
+    staged = tmp_path / "out.mp4"
+    staged.write_bytes(b"new")
+    (tmp_path / "DCIM").mkdir()
+    out_dir = tmp_path / "o2k"
+    out_dir.mkdir()
+    (out_dir / "race.mp4").write_bytes(b"old")
+    with pytest.raises(SystemExit):
+        render.finish(staged, out_dir, "race")
+    assert (out_dir / "race.mp4").read_bytes() == b"old" and staged.exists()
 
 
-# --------------------------------------------------------------------------------------
-# prepare
-# --------------------------------------------------------------------------------------
+def test_check_sources_rejects_mixed_shapes(tmp_path, monkeypatch):
+    shapes = {"a.mp4": (3840, 2160, "60000/1001"), "b.mp4": (3840, 2160, "30000/1001")}
+    monkeypatch.setattr(render, "video_shape", lambda p: shapes[p.name])
+    with pytest.raises(SystemExit, match="differ"):
+        render.check_sources(tmp_path, [{"files": ["a.mp4"]}, {"files": ["b.mp4"]}])
 
 
-def test_prepare_resolves_a_merge_into_one_unit(media, infos, kf, tmp_path):
-    output = WinPath.of(str(tmp_path / "merged.MP4"))
-    request = prepare(infos, output, index=kf)
-
-    assert len(request.units) == 1
-    assert request.units[0].output == output
-    assert request.has_gpmd
-    assert request.map_plan.map_args == ("-map", "0:0", "-map", "0:1", "-map", "0:3")
-    assert request.tag_hvc1, "the fixtures are hevc"
-    assert request.creation_time == infos[0].creation_time
-    assert request.planned_duration == pytest.approx(sum(i.video.duration for i in infos), abs=1e-6)
-    assert [s.whole_file for s in request.plan.segments] == [True, True, True]
+def test_check_sources_rejects_non_hyperview(tmp_path, monkeypatch):
+    monkeypatch.setattr(render, "video_shape", lambda p: (4000, 3000, "30/1"))
+    with pytest.raises(SystemExit, match="16:9"):
+        render.check_sources(tmp_path, [{"files": ["a.mp4"]}])
 
 
-def test_prepare_snaps_in_points_onto_probed_keyframes(media, infos, kf, tmp_path):
-    output = WinPath.of(str(tmp_path / "trimmed.MP4"))
-    request = prepare(infos, output, keeps=[(0.0, 2.5), (5.5, 10.010)], index=kf)
-
-    inpoints = [s for s in request.plan.segments if s.inpoint is not None]
-    assert inpoints
-    for segment in inpoints:
-        assert segment.in_snap.kind == "keyframe"
-        assert segment.in_snap.delta >= 0
-
-
-def test_split_output_produces_one_numbered_file_per_kept_region(media, infos, kf, tmp_path):
-    """Also the coarse checkpointing: the finished units survive a cancel."""
-    output = WinPath.of(str(tmp_path / "session.MP4"))
-    request = prepare(
-        infos,
-        output,
-        keeps=[(0.0, 3.0), (5.0, 10.010)],
-        options=RenderOptions(split_output=True),
-        index=kf,
+def clip(path, seconds):
+    subprocess.run(
+        [ff.FFMPEG, "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=d={seconds}:s=640x360:r=30",
+         "-f", "lavfi", "-i", f"sine=d={seconds}", "-c:v", "libx265", "-x265-params", "log-level=error",
+         "-g", "30", "-c:a", "aac", "-shortest", path.name],
+        cwd=path.parent, check=True,
     )
 
-    assert [u.output.name for u in request.units] == ["session-01.MP4", "session-02.MP4"]
-    assert sum(u.planned_duration for u in request.units) == pytest.approx(
-        request.planned_duration
-    )
-    assert request.outputs == tuple(u.output for u in request.units)
+
+def test_end_to_end_on_synthetic_clips(monkeypatch):
+    """Two heats (one of two chapters) through the real ffmpeg graph, onto a fake card."""
+    root = WIN_TMP / f"o2k-test-{uuid.uuid4().hex[:8]}"
+    card, staging = root / "card", root / "staging"
+    dcim = card / "DCIM" / "100GOPRO"
+    dcim.mkdir(parents=True)
+    monkeypatch.setattr(render, "STAGING", staging)
+    try:
+        for name in ("GX010001.MP4", "GX020001.MP4", "GX010002.MP4"):
+            clip(dcim / name, 4)
+        race = {
+            "date": "2026-12-06", "track": "test", "series": "gold",
+            "heat": [
+                {"name": "Manga 1", "files": ["DCIM/100GOPRO/GX010001.MP4", "DCIM/100GOPRO/GX020001.MP4"],
+                 "start": 2.5, "end": 6.5},
+                {"name": "Manga 2", "files": ["DCIM/100GOPRO/GX010002.MP4"], "start": 1.0, "end": 3.0},
+            ],
+        }
+        segs = render.stage(race, card, out_size=(320, 180))
+        assert sorted(p.name for p in staging.iterdir()) == ["xmap.pgm", "ymap.pgm"]
+        enc, args = render.pick_encoder()
+        subprocess.run(render.render_argv(segs, enc, args), cwd=staging, check=True)
+        dst = render.finish(staging / "out.mp4", card / "o2k", render.out_name(race))
+        assert dst == card / "o2k" / "2026-12-06-test-gold.mp4"
+        assert abs(ff.duration(dst) - 6.0) < 0.1
+        video = next(s for s in ff.probe(dst)["streams"] if s["codec_type"] == "video")
+        assert (video["width"], video["height"], video["codec_name"]) == (320, 180, "hevc")
+        assert sorted(p.name for p in dcim.iterdir()) == ["GX010001.MP4", "GX010002.MP4", "GX020001.MP4"]
+        render.clean()
+        assert not staging.exists()
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
 
 
-def test_an_mkv_output_is_refused_when_telemetry_is_mapped(media, infos, kf, tmp_path):
-    """Invariant #2: ``Only audio, video, and subtitles are supported for Matroska``."""
-    with pytest.raises(RenderError) as exc:
-        prepare(infos, str(tmp_path / "out.mkv"), index=kf)
-    assert "container must be MP4" in str(exc.value)
-    assert "Matroska cannot carry a data stream" in str(exc.value)
-
-
-def test_a_render_with_nothing_left_is_refused(media, infos, kf, tmp_path):
-    tiny = [(0.0, 0.0005)]
-    with pytest.raises(Exception) as exc:
-        prepare(infos, str(tmp_path / "out.MP4"), keeps=tiny, index=kf)
-    assert "nothing" in str(exc.value).lower()
-
-
-def test_prepare_with_no_members_is_refused(tmp_path):
-    with pytest.raises(RenderError, match="no members"):
-        prepare([], str(tmp_path / "out.MP4"))
-
-
-def test_a_prebuilt_plan_is_reused_rather_than_resnapped(media, infos, kf, tmp_path):
-    """A re-render with unchanged cuts must not re-probe."""
-    plan = build_plan(
-        members_from_media(infos), [(0.0, 3.0)], snap_up=keyframe_snapper(kf)
-    )
-    before = kf.probe_count
-    request = prepare(infos, str(tmp_path / "out.MP4"), plan=plan, index=kf)
-    assert request.plan is plan
-    assert kf.probe_count == before
-
-
-# --------------------------------------------------------------------------------------
-# the partial file
-# --------------------------------------------------------------------------------------
-
-
-def test_the_partial_name_is_a_dotfile_carrying_the_job_id():
-    """Leading dot so a half-written 40 GB file does not look like a finished render, and
-    so discovery -- which ignores dotfiles -- can never pick one up."""
-    name = partial_name("2025-11-04_HERO13-Black-2.MP4", "abc123def456")
-
-    assert name == ".2025-11-04_HERO13-Black-2.o2k-abc123def456.partial.mp4"
-    assert name.startswith(".")
-    assert PARTIAL_RE.match(name)
-    assert PARTIAL_RE.match(name).group("job") == "abc123def456"
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "2025-11-04.MP4",
-        ".2025-11-04.partial.mp4",
-        "o2k-abc123.partial.mp4",
-        ".foo.o2k-.partial.mp4",
-    ],
-)
-def test_unrelated_files_are_not_mistaken_for_partials(name):
-    assert PARTIAL_RE.match(name) is None
-
-
-def test_job_ids_are_unique():
-    assert len({new_job_id() for _ in range(200)}) == 200
-
-
-def test_the_unit_script_lands_in_a_work_dir_beside_the_output(media, infos, kf, tmp_path):
-    """Same volume as the output on purpose: ``/tmp`` is inside the WSL VHD and the
-    Windows ffmpeg reaches it only over a slow UNC path."""
-    output = WinPath.of(str(tmp_path / "merged.MP4"))
-    request = prepare(infos, output, index=kf)
-
-    script = write_unit_script(request, request.units[0], "abc123")
-
-    assert script.parent.name == ".o2k-work"
-    assert script.parent.parent.linux == str(tmp_path)
-    text = open(script.linux, encoding="utf-8").read()
-    assert text.startswith("ffconcat version 1.0")
-    assert "o2k render job abc123" in text
-    assert "unit 1 of 1" in text
-    assert "\\" not in text.split("\n", 1)[1]
+def test_recordings_are_grouped_by_day_then_recording_with_chapters_in_order(tmp_path):
+    """A training day is several recordings; the user wants them offered as one video."""
+    import os
+    d = tmp_path / "DCIM" / "100GOPRO"
+    d.mkdir(parents=True)
+    day1, day2 = 1761912000, 1763121600  # 2025-10-31 12:00 UTC, 2025-11-14 12:00 UTC
+    for name, when in (("GX020160.MP4", day1 + 600), ("GX010160.MP4", day1), ("GX010161.MP4", day1 + 3600),
+                       ("GX010182.MP4", day2), ("GL010182.LRV", day2), ("GX010182.THM", day2), ("notes.MP4", day2)):
+        (d / name).touch()
+        os.utime(d / name, (when, when))
+    assert render.recordings(tmp_path) == {
+        "2025-10-31": {"0160": ["DCIM/100GOPRO/GX010160.MP4", "DCIM/100GOPRO/GX020160.MP4"],
+                       "0161": ["DCIM/100GOPRO/GX010161.MP4"]},
+        "2025-11-14": {"0182": ["DCIM/100GOPRO/GX010182.MP4"]},
+    }

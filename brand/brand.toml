@@ -1,0 +1,9 @@
+# Read from the Canva design "ODE — Capa Race Recap (template)" (DAHTVZRCAGA) on 2026-12-12.
+font_name = "Race Sport"
+font_file = "RaceSport.ttf"
+white = "#FFFFFF"
+cyan = "#00FFFF"
+magenta = "#FF00FF"
+background = "#141414"
+handle = "@ode.to.karting"
+canva_thumb_template = ""
